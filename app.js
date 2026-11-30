@@ -294,9 +294,11 @@ async function syncNow(manual) {
       saveShifts();
     }
     S.authLost = false;
+    S.syncErr = pendingBills().some((b) => b.err) ? 'บางบิลส่งไม่ผ่าน' : '';
     if (manual) toast(pendingBills().length ? 'บางบิลส่งไม่ผ่าน ดูที่หน้าบิล' : 'ส่งข้อมูลครบแล้ว', pendingBills().length > 0);
   } catch (e) {
     if (e.auth) S.authLost = true;
+    S.syncErr = e.message || 'ซิงก์ไม่ได้';
     if (manual) toast(e.message, true);
   } finally {
     S.syncing = false;
@@ -893,6 +895,15 @@ function renderBadge() {
   const q = $('#pqb'), nq = S.pq ? pqWait().length : 0;   // งานพิมพ์รอพิมพ์ (เครื่องรับ)
   if (q) { q.textContent = `รอพิมพ์ ${nq}`; q.classList.toggle('hidden', !nq); }
   $('#netDot').classList.toggle('off', !navigator.onLine);
+  const si = $('#syncIc');
+  if (si) {   // เขียว = ข้อมูลเป็นปัจจุบัน · ส้ม = รอซิงก์ · แดง = ซิงก์ไม่ได้
+    const err = S.syncErr || S.authLost || S.bills.some((b) => !b.synced && b.err && mine(b.loc));
+    const wait = S.syncing || n > 0 || S.customers.some((c) => c.dirty && mine(c.loc)) || S.shifts.some((x) => x.dirty);
+    const st = err && !S.syncing ? 'err' : wait ? 'wait' : 'ok';
+    si.className = 'syncic ' + st + (S.syncing ? ' spin' : '');
+    si.title = st === 'ok' ? 'ข้อมูลเป็นปัจจุบัน' : st === 'wait' ? (navigator.onLine ? 'รอซิงก์ข้อมูล' : 'รอซิงก์ (ไม่มีเน็ต)') : 'ซิงก์ข้อมูลไม่ได้ — แตะเพื่อลองใหม่';
+    si.setAttribute('aria-label', si.title);
+  }
   $('#teamName').textContent = S.loc ? locName(S.loc) : 'เลือกทีม';
   drawMe();
   const hb = $('#hamBtn');
@@ -978,6 +989,11 @@ function filtered() {
     (!q || i.name.toLowerCase().includes(q) || i.id.toLowerCase().includes(q) || (i.barcode || '').toLowerCase().includes(q)));
 }
 
+/* ---------- พ้อยขาย (ตั้งที่สินค้า · ได้เฉพาะรายการขาย ไม่นับเก็บเพิ่ม) ---------- */
+const fmtPts = (n) => (Math.round(n * 100) / 100).toLocaleString('th-TH');
+const linePoints = (l) => { if (isCollect(l)) return 0; const it = items().find((x) => x.id === l.id); return it && it.points ? it.points * l.qty : 0; };
+const cartPoints = () => S.cart.reduce((a, l) => a + linePoints(l), 0);
+
 function renderGrid() {
   const g = $('#grid');
   if (!g) return;
@@ -997,7 +1013,7 @@ function renderGrid() {
       ${inCart[i.id] ? `<span class="q">${inCart[i.id]}</span>` : ''}
       ${anyImg ? (src ? `<img class="pimg" src="${src}" alt="" loading="lazy">` : `<span class="pimg ph">${esc(i.id)}</span>`) : ''}
       <span class="nm">${esc(i.name)}</span>
-      <span>${price}${insts.length ? `<span class="mut small" style="display:block">ผ่อนได้ ${insts.length} แบบ</span>` : ''}</span>
+      <span>${price}${insts.length ? `<span class="mut small" style="display:block">ผ่อนได้ ${insts.length} แบบ</span>` : ''}${i.points ? `<span class="pts">+${fmtPts(i.points)} พ้อย</span>` : ''}</span>
     </button>`;
   }).join('') : `<div class="mut" style="grid-column:1/-1;padding:20px;text-align:center">ไม่พบสินค้า</div>`;
   $$('.item', g).forEach((b) => { b.onclick = () => { const it = items().find((x) => x.id === b.dataset.id); if (it) addToCart(it); }; });
@@ -1014,6 +1030,7 @@ function openCart() {
     <div class="list" id="cl"></div>
     <div class="total"><span>รับเงินวันนี้</span><span class="num" id="ct"></span></div>
     <div class="row mut" id="cbr"><span class="sp">ค้างเก็บภายหลัง</span><span class="num" id="cb"></span></div>
+    <div class="row" id="cpr" style="color:var(--pts)"><span class="sp">พ้อยที่ได้</span><b class="num" id="cp"></b></div>
     <div class="row" style="margin-top:10px"><button class="btn" id="clr">ล้าง</button><button class="btn pri sp" id="pay">ชำระเงิน</button></div>`);
   const draw = () => {
     if (!S.cart.length) { closeSheet(); render(); return; }
@@ -1033,6 +1050,8 @@ function openCart() {
     $('#ct', el).textContent = baht(cartTotal());
     $('#cb', el).textContent = baht(cartBalance());
     $('#cbr', el).classList.toggle('hidden', !cartBalance());
+    $('#cp', el).textContent = fmtPts(cartPoints()) + ' พ้อย';
+    $('#cpr', el).classList.toggle('hidden', !cartPoints());
     $$('[data-e]', el).forEach((b) => { b.onclick = () => editLine(+b.dataset.e); });
     $$('[data-x]', el).forEach((b) => { b.onclick = () => { S.cart.splice(+b.dataset.x, 1); cartChanged(); draw(); }; });
   };
@@ -1160,7 +1179,7 @@ function openCustomerForm(c, onSaved, prefill) {
 function openPay() {
   if (!S.loc) return toast('เลือกทีมก่อนขาย', true);
   const t = cartTotal(), bal = cartBalance();
-  const st0 = (S.data && S.data.settings) || {};
+  const st0 = shopSt(S.loc);
   const needCustomer = bal > 0 || S.cart.some(isCollect);
   const cc = custById(S.cartCust);
   const textCust = (S.cart.find((l) => l.customer) || {}).customer || ''; // ลูกค้าจากบิล Loyverse/บิลเก่า
@@ -1251,7 +1270,7 @@ function createBill(p) {
     id: newBillId(), loc: S.loc, createdAt: Date.now(), sellerId: u.id, sellerName: u.name, device: S.device,
     shiftId: sh ? sh.id : '', type: S.cart.every(isCollect) ? 'COLLECT' : 'SALE', lines,
     subtotal: total, discount: 0, total, balance: cartBalance(), method: p.method,
-    cash: p.cash, change: p.change, note: p.note, payRef: p.payRef || '', customer: p.customer, synced: 0,
+    cash: p.cash, change: p.change, note: p.note, payRef: p.payRef || '', points: cartPoints(), customer: p.customer, synced: 0,
     customerId: p.cust ? p.cust.id : '',
     cust: p.cust ? { name: p.cust.name, phone: p.cust.phone, addr: custAddr(p.cust), code: p.cust.code } : null
   };
@@ -1614,7 +1633,10 @@ function renderSettings(v) {
     ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">ตั้งค่าร้านและใบเสร็จ</h3>
       <div class="mut small">โลโก้ ชื่อร้าน ที่อยู่ เบอร์โทร ข้อความ/QR ท้ายใบเสร็จ และรูป QR รับเงิน</div></div>
       <button class="btn pri" id="shopSet">แก้ไข</button></div></div>` : ''}
-    ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">แผนราคา สด / ผ่อน</h3>
+    ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">ตั้งค่าสาขา</h3>
+      <div class="mut small">สาขาไหนตัดสต็อก/นับยอดขายจาก Loyverse หรือ PBD POS · ร้านและใบเสร็จของแต่ละสาขา</div></div>
+      <button class="btn pri" id="brSet">แก้ไข</button></div></div>` : ''}
+    ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">แผนราคา สด / ผ่อน · พ้อย</h3>
       <div class="mut small">ราคาสด แบบผ่อน (ค่างวด × งวด) เงินดาวน์ ของแต่ละสินค้า</div></div>
       <button class="btn pri" id="planSet">แก้ไข</button></div></div>` : ''}
     <div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">ลูกค้า</h3>
@@ -1715,6 +1737,7 @@ function renderSettings(v) {
   $('#out', v).onclick = logout;
   const ss = $('#shopSet', v); if (ss) ss.onclick = openShopSettings;
   const ps = $('#planSet', v); if (ps) ps.onclick = openPlans;
+  const bs = $('#brSet', v); if (bs) bs.onclick = openBranches;
   $('#custSet', v).onclick = () => openCustomers();
   const inst = $('#inst', v);
   if (inst) inst.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
@@ -1751,6 +1774,120 @@ async function fileToDataURL(file, maxW, maxH) {
     }
     return out;
   } finally { URL.revokeObjectURL(url); }
+}
+
+/* ---------- ตั้งค่าสาขา (Admin): แหล่งยอดขาย/ตัดสต็อก + ร้านและใบเสร็จของสาขา ---------- */
+async function openBranches() {
+  if (!user().admin) return;
+  if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ต', true);
+  const el = sheet(`${head('ตั้งค่าสาขา')}<div class="mut">กำลังโหลด…</div>`);
+  let j;
+  try { j = await api('branchAdmin'); } catch (x) { closeSheet(); return toast(x.message, true); }
+  S.brAdmin = j.branches || [];
+  drawBranchList(el);
+}
+function brSrcLabel(b) {
+  return b.effPos ? `<span class="tag ok">PBD POS${b.effFrom && b.effFrom !== '0000-00-00' ? ' ตั้งแต่ ' + esc(b.effFrom) : ''}</span>`
+    : '<span class="tag wait">Loyverse</span>';
+}
+function drawBranchList(el0) {
+  const list = S.brAdmin || [];
+  const el = el0 && el0.isConnected ? el0 : sheet(`${head('ตั้งค่าสาขา')}`);
+  const body = `${head('ตั้งค่าสาขา')}
+    <div class="mut small">เลือกว่าแต่ละสาขาตัดสต็อกทีม (และนับยอดขายบนแดชบอร์ด PBD Stock) จาก Loyverse หรือจากบิล PBD POS ตั้งแต่วันไหน
+      และตั้งชื่อร้าน/ที่อยู่/โลโก้/QR ของใบเสร็จเฉพาะสาขาได้ (ช่องที่เว้นว่างใช้ค่ากลาง)</div>
+    <div class="list" style="margin-top:8px">${list.map((b) => `<button class="li" data-br="${esc(b.id)}" style="width:100%;text-align:left">
+      <span class="sp"><b>${esc(b.name)}</b> <span class="mut small">${esc(b.id)} · ${b.teams} ทีม</span>
+        <div class="small" style="margin-top:3px">${brSrcLabel(b)}${b.src ? '' : ' <span class="mut">(ค่ากลาง)</span>'}
+        ${b.shopName || b.logo || b.address || b.phone || b.footer || b.header ? ' <span class="tag">ใบเสร็จเฉพาะสาขา</span>' : ''}</div></span>
+      <span class="mut">›</span></button>`).join('') || '<div class="mut">ไม่พบสาขา</div>'}</div>`;
+  el.innerHTML = body;
+  const x = $('.x', el) || $('[data-close]', el); if (x) x.onclick = closeSheet;
+  $$('[data-br]', el).forEach((b) => { b.onclick = () => editBranch(list.find((r) => r.id === b.dataset.br)); });
+  return el;
+}
+function editBranch(b) {
+  if (!b) return;
+  const cen = (S.data && S.data.settings) || {};
+  const draft = Object.assign({}, b), changedImg = {};
+  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+  const el = sheet(`${head(esc(b.name) + ' · ตั้งค่าสาขา')}
+    <h3 style="font-size:16px;margin-top:0">ตัดสต็อก / นับยอดขายจาก</h3>
+    <div class="seg" style="grid-template-columns:1fr 1fr 1fr">
+      <button data-src="">ค่ากลาง</button><button data-src="LOYVERSE">Loyverse</button><button data-src="POS">PBD POS</button></div>
+    <div id="srcBox"></div>
+    <h3 style="font-size:16px;margin-top:18px">ร้านและใบเสร็จของสาขา</h3>
+    <div class="mut small">เว้นว่าง = ใช้ค่ากลาง (ที่แสดงจาง ๆ ในช่อง)</div>
+    ${Object.keys(IMG_SPEC).map(imgField).join('')}
+    ${TEXT_SPEC.map(textField).join('')}
+    <div class="row" style="margin-top:16px"><button class="btn sp" id="bback">กลับ</button><button class="btn sp" id="pvw">ดูตัวอย่าง</button><button class="btn pri sp" id="save">บันทึก</button></div>
+    <div class="receipt-prev hidden" id="spv"></div>`);
+  function imgField(k) {
+    const sp = IMG_SPEC[k];
+    return `<label class="f">${sp.label}</label>
+      <div class="imgpick"><div class="pv ${draft[k] ? '' : 'empty'}" id="pv_${k}">${draft[k] ? `<img src="${draft[k]}" alt="">` : (cen[k] ? 'ใช้รูปกลาง' : 'ไม่มีรูป')}</div>
+        <div class="sp"><div class="row"><button class="btn" data-pick="${k}">เลือกรูป</button><button class="btn" data-rm="${k}">ใช้รูปกลาง</button></div></div>
+        <input type="file" accept="image/*" class="hidden" id="f_${k}"></div>`;
+  }
+  function textField([k, label, kind]) {
+    const ph = esc(String(cen[k] || '').replace(/\n/g, ' · '));
+    return `<label class="f">${label}</label>` + (kind === 'textarea'
+      ? `<textarea class="inp" id="t_${k}" rows="2" maxlength="600" placeholder="${ph}">${esc(draft[k] || '')}</textarea>`
+      : `<input class="inp" id="t_${k}" maxlength="200" placeholder="${ph}" value="${esc(draft[k] || '')}">`);
+  }
+  const drawSrc = () => {
+    $$('[data-src]', el).forEach((x) => x.classList.toggle('on', x.dataset.src === (draft.src || '')));
+    $('#srcBox', el).innerHTML = draft.src === 'POS'
+      ? `<label class="f">เริ่มตัดสต็อกจากบิล PBD POS ตั้งแต่วันที่</label><input class="inp" id="bfrom" type="date" value="${esc(draft.from || today)}">
+         <div class="mut small" style="margin-top:6px">ก่อนวันนี้ยังตัดจาก Loyverse · ตั้งแต่วันนี้ตัดจาก PBD POS อย่างเดียว (ยอด Loyverse ของสาขานี้จะไม่ถูกนำเข้า)</div>`
+      : draft.src === 'LOYVERSE' ? '<div class="mut small" style="margin-top:6px">ตัดสต็อกจากยอดขาย Loyverse · บิล PBD POS ของสาขานี้บันทึกไว้แต่ไม่ตัดสต็อก</div>'
+      : `<div class="mut small" style="margin-top:6px">ใช้ค่ากลางของระบบ — ตอนนี้: ${b.effPos ? 'PBD POS' : 'Loyverse'}</div>`;
+    const bf = $('#bfrom', el); if (bf) bf.onchange = () => { draft.from = bf.value; };
+  };
+  $$('[data-src]', el).forEach((x) => { x.onclick = () => { draft.src = x.dataset.src; if (draft.src === 'POS' && !draft.from) draft.from = today; drawSrc(); }; });
+  drawSrc();
+  const showImg = (k) => {
+    const pv = $('#pv_' + k, el);
+    pv.classList.toggle('empty', !draft[k]);
+    pv.innerHTML = draft[k] ? `<img src="${draft[k]}" alt="">` : (cen[k] ? 'ใช้รูปกลาง' : 'ไม่มีรูป');
+  };
+  $$('[data-pick]', el).forEach((x) => { x.onclick = () => $('#f_' + x.dataset.pick, el).click(); });
+  $$('[data-rm]', el).forEach((x) => { x.onclick = () => { const k = x.dataset.rm; draft[k] = ''; changedImg[k] = true; showImg(k); }; });
+  Object.keys(IMG_SPEC).forEach((k) => {
+    $('#f_' + k, el).onchange = async (e) => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      try { draft[k] = await fileToDataURL(f, IMG_SPEC[k].maxW, IMG_SPEC[k].maxH); changedImg[k] = true; showImg(k); }
+      catch (x) { toast('อ่านรูปไม่ได้', true); }
+    };
+  });
+  const readText = () => TEXT_SPEC.forEach(([k]) => { draft[k] = $('#t_' + k, el).value.trim(); });
+  const merged = () => { const m = Object.assign({}, cen); TEXT_SPEC.forEach(([k]) => { if (draft[k]) m[k] = draft[k]; }); Object.keys(IMG_SPEC).forEach((k) => { if (draft[k]) m[k] = draft[k]; }); return m; };
+  $('#bback', el).onclick = () => drawBranchList(sheet(`${head('ตั้งค่าสาขา')}`));
+  $('#pvw', el).onclick = async () => {
+    readText();
+    const box = $('#spv', el);
+    box.innerHTML = ''; box.classList.remove('hidden');
+    box.appendChild(await drawDoc(receiptOps(sampleBill(), merged())));
+    box.scrollIntoView({ behavior: 'smooth' });
+  };
+  $('#save', el).onclick = async (e) => {
+    if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ต', true);
+    readText();
+    const bf = $('#bfrom', el); if (bf) draft.from = bf.value;
+    if (draft.src === 'POS' && !/^\d{4}-\d{2}-\d{2}$/.test(draft.from || '')) return toast('เลือกวันที่เริ่มตัดสต็อกจาก PBD POS', true);
+    if (draft.src !== (b.src || '') && !confirm(`เปลี่ยนสาขา ${b.name} ให้ตัดสต็อกจาก ${draft.src === 'POS' ? 'PBD POS ตั้งแต่ ' + draft.from : draft.src === 'LOYVERSE' ? 'Loyverse' : 'ค่ากลาง'}?`)) return;
+    const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'กำลังบันทึก…';
+    try {
+      const fields = {}; TEXT_SPEC.forEach(([k]) => { fields[k] = draft[k] || ''; });
+      const images = {}; Object.keys(changedImg).forEach((k) => { images[k] = draft[k] || ''; });
+      const j = await api('saveBranch', { branch: b.id, src: draft.src || '', from: draft.src === 'POS' ? draft.from : '', fields, images });
+      S.brAdmin = j.branches || [];
+      toast('บันทึกตั้งค่าสาขาแล้ว');
+      try { applyData(await api('bootstrap', {}), Date.now()); } catch (x) { /* ได้ค่าใหม่รอบถัดไป */ }
+      drawBranchList(sheet(`${head('ตั้งค่าสาขา')}`));
+    } catch (x) { toast(x.message, true); btn.disabled = false; btn.textContent = 'บันทึก'; }
+  };
 }
 
 function openShopSettings() {
@@ -1882,6 +2019,8 @@ function editPlans(it) {
         <div class="sp"><div class="mut small">ถ่ายรูปหรือเลือกจากเครื่อง ระบบครอปเป็นสี่เหลี่ยมให้</div>
           <div class="row" style="margin-top:6px"><button class="btn" id="ipick">เลือกรูป</button>${it.img ? '<button class="btn" id="idel">ลบรูป</button>' : ''}</div></div>
         <input type="file" accept="image/*" class="hidden" id="ifile"></div></div>
+    <div class="card"><label class="f" style="margin-top:0">พ้อยที่พนักงานได้ต่อการขาย 1 ชิ้น (เว้นว่าง = ไม่มีพ้อย)</label>
+      <input class="inp num" id="ppts" type="number" inputmode="decimal" min="0" value="${it.points || ''}" placeholder="0"></div>
     <div id="rows"></div>
     <button class="btn block" id="add" style="margin-top:8px">+ เพิ่มแบบการขาย</button>
     <div class="row" style="margin-top:12px"><button class="btn" id="back">กลับ</button><button class="btn pri sp" id="save">บันทึก</button></div>`);
@@ -1942,7 +2081,8 @@ function editPlans(it) {
     }
     const b = e.currentTarget; b.disabled = true; b.textContent = 'กำลังบันทึก…';
     try {
-      const j = await api('savePlans', { itemId: it.id, plans: rows.map((p) => ({ id: p.id, name: p.name, kind: p.kind, total: p.total, down: p.down, inst: p.inst, n: p.n, units: p.units || 1 })) });
+      const j = await api('savePlans', { itemId: it.id, points: Math.max(0, parseFloat($('#ppts', el).value) || 0),
+        plans: rows.map((p) => ({ id: p.id, name: p.name, kind: p.kind, total: p.total, down: p.down, inst: p.inst, n: p.n, units: p.units || 1 })) });
       S.data.items = j.items; store.set('data', S.data);
       toast('บันทึกแผนราคาแล้ว');
       openPlans();
@@ -2587,8 +2727,16 @@ const multiline = (s, extra) => String(s || '').replace(/^\s*\n|\n\s*$/g, '').re
   .filter((x, i, a) => a.length > 1 || x.trim())
   .map((x) => Object.assign({ t: 'text', s: x.trim() ? x : ' ', align: 'center' }, extra));
 
+/** ตั้งค่าร้าน/ใบเสร็จของทีม: ค่ากลาง + ค่าที่ตั้งเฉพาะสาขา (ช่องที่สาขากรอกไว้จะทับค่ากลาง) */
+function shopSt(loc) {
+  const base = (S.data && S.data.settings) || {};
+  const l = locs().find((x) => x.id === (loc || S.loc)) || {};
+  const ov = base.branches && l.branch && base.branches[l.branch];
+  return ov ? Object.assign({}, base, ov) : base;
+}
+
 function receiptOps(b, stIn) {
-  const st = stIn || (S.data && S.data.settings) || {};
+  const st = stIn || shopSt(b.loc);
   const ops = [];
   if (st.logo) ops.push({ t: 'img', src: st.logo, w: 0.6, maxH: 5.5, dither: true });
   ops.push({ t: 'text', s: st.shopName || 'PBD GROUP', align: 'center', bold: true, scale: 1.3 });
@@ -2982,7 +3130,7 @@ body>*:not(#printArea){display:none!important}
 /* ---------- ส่งงานพิมพ์ข้ามเครื่อง (iPhone/iPad → เครื่อง SUNMI/Android ที่เปิด PBD POS ค้างไว้) ---------- */
 // รูปโลโก้/QR ไม่ส่งไปด้วย: ส่งเป็นชื่ออ้างอิง แล้วเครื่องรับใช้รูปจากตั้งค่าร้านของตัวเอง (ข้อมูลเล็ก ส่งเร็ว)
 function packOps(ops) {
-  const st = (S.data && S.data.settings) || {};
+  const st = shopSt(S.loc);
   return ops.map((o) => {
     if (o.t !== 'img') return o;
     const ref = ['logo', 'footerQr', 'payQr'].find((k) => st[k] && st[k] === o.src);
@@ -2990,7 +3138,7 @@ function packOps(ops) {
   }).filter(Boolean);
 }
 function unpackOps(ops) {
-  const st = (S.data && S.data.settings) || {};
+  const st = shopSt(S.loc);
   return (ops || []).map((o) => (o.t === 'img' && o.ref ? Object.assign({}, o, { src: st[o.ref] || '' }) : o)).filter((o) => o.t !== 'img' || o.src);
 }
 async function relaySend(ops) {
@@ -3135,6 +3283,7 @@ function boot() {
   $('#sideOv').onclick = closeSide;
   $('#qrNew').onclick = startQrLogin;
   $('#teamBtn').onclick = openTeamPicker;
+  $('#syncIc').onclick = () => { if (S.syncErr && !navigator.onLine) return toast('ยังไม่มีอินเทอร์เน็ต', true); syncNow(true); };
   $('#cartbar').onclick = openCart;
   $('#pqb').onclick = () => go('printq');
   $$('#nav button').forEach((b) => { b.onclick = () => go(b.dataset.v); });

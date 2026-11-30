@@ -229,6 +229,18 @@ nav .nb{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18p
 .nogap #qrBox>*+*{margin-top:10px}
 .nogap .qty>*+*{margin-left:4px}
 .noenv{--safe-b:0px}
+/* ไอคอนซิงก์ข้อมูล (แสงนีออน) */
+.syncic{flex:none;width:36px;height:36px;border-radius:50%;display:grid;place-items:center;border:1.5px solid currentColor;background:transparent;margin-right:6px;
+  animation:neon 2.2s ease-in-out infinite}
+.syncic svg{width:19px;height:19px;filter:drop-shadow(0 0 3px currentColor)}
+.syncic.ok{color:#22e07a}
+.syncic.wait{color:#ff9f1a}
+.syncic.err{color:#ff3b3b;animation-duration:1s}
+.syncic.spin svg{animation:spin 1s linear infinite}
+@keyframes neon{0%,100%{box-shadow:0 0 4px currentColor,0 0 10px currentColor,inset 0 0 4px currentColor}50%{box-shadow:0 0 8px currentColor,0 0 22px currentColor,inset 0 0 8px currentColor}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.pts{display:inline-block;margin-top:3px;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:700;color:var(--pts);background:rgba(167,139,250,.14)}
+:root{--pts:#a78bfa}
 </style>
 </head>
 <body>
@@ -257,6 +269,7 @@ nav .nb{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18p
     <button class="me" id="me" aria-label="บัญชีของฉัน"></button>
     <span id="pend" class="pend hidden"></span>
     <button id="pqb" class="pend hidden" style="background:#3b82f6;color:#fff;border:0;white-space:nowrap" aria-label="คิวงานพิมพ์"></button>
+    <button class="syncic ok" id="syncIc" aria-label="ข้อมูลเป็นปัจจุบัน"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></svg></button>
     <button class="teambtn" id="teamBtn"><span class="dot" id="netDot"></span><span id="teamName">-</span></button>
   </header>
   <div id="sideOv" class="side-ov hidden"></div>
