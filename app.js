@@ -1633,9 +1633,6 @@ function renderSettings(v) {
     ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">ตั้งค่าร้านและใบเสร็จ</h3>
       <div class="mut small">โลโก้ ชื่อร้าน ที่อยู่ เบอร์โทร ข้อความ/QR ท้ายใบเสร็จ และรูป QR รับเงิน</div></div>
       <button class="btn pri" id="shopSet">แก้ไข</button></div></div>` : ''}
-    ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">ตั้งค่าสาขา</h3>
-      <div class="mut small">สาขาไหนตัดสต็อก/นับยอดขายจาก Loyverse หรือ PBD POS · ร้านและใบเสร็จของแต่ละสาขา</div></div>
-      <button class="btn pri" id="brSet">แก้ไข</button></div></div>` : ''}
     ${u.admin ? `<div class="card"><div class="row"><div class="sp"><h3 style="font-size:16px">แผนราคา สด / ผ่อน · พ้อย</h3>
       <div class="mut small">ราคาสด แบบผ่อน (ค่างวด × งวด) เงินดาวน์ ของแต่ละสินค้า</div></div>
       <button class="btn pri" id="planSet">แก้ไข</button></div></div>` : ''}
@@ -1737,7 +1734,6 @@ function renderSettings(v) {
   $('#out', v).onclick = logout;
   const ss = $('#shopSet', v); if (ss) ss.onclick = openShopSettings;
   const ps = $('#planSet', v); if (ps) ps.onclick = openPlans;
-  const bs = $('#brSet', v); if (bs) bs.onclick = openBranches;
   $('#custSet', v).onclick = () => openCustomers();
   const inst = $('#inst', v);
   if (inst) inst.onclick = async () => { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); };
@@ -1777,119 +1773,6 @@ async function fileToDataURL(file, maxW, maxH) {
 }
 
 /* ---------- ตั้งค่าสาขา (Admin): แหล่งยอดขาย/ตัดสต็อก + ร้านและใบเสร็จของสาขา ---------- */
-async function openBranches() {
-  if (!user().admin) return;
-  if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ต', true);
-  const el = sheet(`${head('ตั้งค่าสาขา')}<div class="mut">กำลังโหลด…</div>`);
-  let j;
-  try { j = await api('branchAdmin'); } catch (x) { closeSheet(); return toast(x.message, true); }
-  S.brAdmin = j.branches || [];
-  drawBranchList(el);
-}
-function brSrcLabel(b) {
-  return b.effPos ? `<span class="tag ok">PBD POS${b.effFrom && b.effFrom !== '0000-00-00' ? ' ตั้งแต่ ' + esc(b.effFrom) : ''}</span>`
-    : '<span class="tag wait">Loyverse</span>';
-}
-function drawBranchList(el0) {
-  const list = S.brAdmin || [];
-  const el = el0 && el0.isConnected ? el0 : sheet(`${head('ตั้งค่าสาขา')}`);
-  const body = `${head('ตั้งค่าสาขา')}
-    <div class="mut small">เลือกว่าแต่ละสาขาตัดสต็อกทีม (และนับยอดขายบนแดชบอร์ด PBD Stock) จาก Loyverse หรือจากบิล PBD POS ตั้งแต่วันไหน
-      และตั้งชื่อร้าน/ที่อยู่/โลโก้/QR ของใบเสร็จเฉพาะสาขาได้ (ช่องที่เว้นว่างใช้ค่ากลาง)</div>
-    <div class="list" style="margin-top:8px">${list.map((b) => `<button class="li" data-br="${esc(b.id)}" style="width:100%;text-align:left">
-      <span class="sp"><b>${esc(b.name)}</b> <span class="mut small">${esc(b.id)} · ${b.teams} ทีม</span>
-        <div class="small" style="margin-top:3px">${brSrcLabel(b)}${b.src ? '' : ' <span class="mut">(ค่ากลาง)</span>'}
-        ${b.shopName || b.logo || b.address || b.phone || b.footer || b.header ? ' <span class="tag">ใบเสร็จเฉพาะสาขา</span>' : ''}</div></span>
-      <span class="mut">›</span></button>`).join('') || '<div class="mut">ไม่พบสาขา</div>'}</div>`;
-  el.innerHTML = body;
-  const x = $('.x', el) || $('[data-close]', el); if (x) x.onclick = closeSheet;
-  $$('[data-br]', el).forEach((b) => { b.onclick = () => editBranch(list.find((r) => r.id === b.dataset.br)); });
-  return el;
-}
-function editBranch(b) {
-  if (!b) return;
-  const cen = (S.data && S.data.settings) || {};
-  const draft = Object.assign({}, b), changedImg = {};
-  const today = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
-  const el = sheet(`${head(esc(b.name) + ' · ตั้งค่าสาขา')}
-    <h3 style="font-size:16px;margin-top:0">ตัดสต็อก / นับยอดขายจาก</h3>
-    <div class="seg" style="grid-template-columns:1fr 1fr 1fr">
-      <button data-src="">ค่ากลาง</button><button data-src="LOYVERSE">Loyverse</button><button data-src="POS">PBD POS</button></div>
-    <div id="srcBox"></div>
-    <h3 style="font-size:16px;margin-top:18px">ร้านและใบเสร็จของสาขา</h3>
-    <div class="mut small">เว้นว่าง = ใช้ค่ากลาง (ที่แสดงจาง ๆ ในช่อง)</div>
-    ${Object.keys(IMG_SPEC).map(imgField).join('')}
-    ${TEXT_SPEC.map(textField).join('')}
-    <div class="row" style="margin-top:16px"><button class="btn sp" id="bback">กลับ</button><button class="btn sp" id="pvw">ดูตัวอย่าง</button><button class="btn pri sp" id="save">บันทึก</button></div>
-    <div class="receipt-prev hidden" id="spv"></div>`);
-  function imgField(k) {
-    const sp = IMG_SPEC[k];
-    return `<label class="f">${sp.label}</label>
-      <div class="imgpick"><div class="pv ${draft[k] ? '' : 'empty'}" id="pv_${k}">${draft[k] ? `<img src="${draft[k]}" alt="">` : (cen[k] ? 'ใช้รูปกลาง' : 'ไม่มีรูป')}</div>
-        <div class="sp"><div class="row"><button class="btn" data-pick="${k}">เลือกรูป</button><button class="btn" data-rm="${k}">ใช้รูปกลาง</button></div></div>
-        <input type="file" accept="image/*" class="hidden" id="f_${k}"></div>`;
-  }
-  function textField([k, label, kind]) {
-    const ph = esc(String(cen[k] || '').replace(/\n/g, ' · '));
-    return `<label class="f">${label}</label>` + (kind === 'textarea'
-      ? `<textarea class="inp" id="t_${k}" rows="2" maxlength="600" placeholder="${ph}">${esc(draft[k] || '')}</textarea>`
-      : `<input class="inp" id="t_${k}" maxlength="200" placeholder="${ph}" value="${esc(draft[k] || '')}">`);
-  }
-  const drawSrc = () => {
-    $$('[data-src]', el).forEach((x) => x.classList.toggle('on', x.dataset.src === (draft.src || '')));
-    $('#srcBox', el).innerHTML = draft.src === 'POS'
-      ? `<label class="f">เริ่มตัดสต็อกจากบิล PBD POS ตั้งแต่วันที่</label><input class="inp" id="bfrom" type="date" value="${esc(draft.from || today)}">
-         <div class="mut small" style="margin-top:6px">ก่อนวันนี้ยังตัดจาก Loyverse · ตั้งแต่วันนี้ตัดจาก PBD POS อย่างเดียว (ยอด Loyverse ของสาขานี้จะไม่ถูกนำเข้า)</div>`
-      : draft.src === 'LOYVERSE' ? '<div class="mut small" style="margin-top:6px">ตัดสต็อกจากยอดขาย Loyverse · บิล PBD POS ของสาขานี้บันทึกไว้แต่ไม่ตัดสต็อก</div>'
-      : `<div class="mut small" style="margin-top:6px">ใช้ค่ากลางของระบบ — ตอนนี้: ${b.effPos ? 'PBD POS' : 'Loyverse'}</div>`;
-    const bf = $('#bfrom', el); if (bf) bf.onchange = () => { draft.from = bf.value; };
-  };
-  $$('[data-src]', el).forEach((x) => { x.onclick = () => { draft.src = x.dataset.src; if (draft.src === 'POS' && !draft.from) draft.from = today; drawSrc(); }; });
-  drawSrc();
-  const showImg = (k) => {
-    const pv = $('#pv_' + k, el);
-    pv.classList.toggle('empty', !draft[k]);
-    pv.innerHTML = draft[k] ? `<img src="${draft[k]}" alt="">` : (cen[k] ? 'ใช้รูปกลาง' : 'ไม่มีรูป');
-  };
-  $$('[data-pick]', el).forEach((x) => { x.onclick = () => $('#f_' + x.dataset.pick, el).click(); });
-  $$('[data-rm]', el).forEach((x) => { x.onclick = () => { const k = x.dataset.rm; draft[k] = ''; changedImg[k] = true; showImg(k); }; });
-  Object.keys(IMG_SPEC).forEach((k) => {
-    $('#f_' + k, el).onchange = async (e) => {
-      const f = e.target.files[0]; e.target.value = '';
-      if (!f) return;
-      try { draft[k] = await fileToDataURL(f, IMG_SPEC[k].maxW, IMG_SPEC[k].maxH); changedImg[k] = true; showImg(k); }
-      catch (x) { toast('อ่านรูปไม่ได้', true); }
-    };
-  });
-  const readText = () => TEXT_SPEC.forEach(([k]) => { draft[k] = $('#t_' + k, el).value.trim(); });
-  const merged = () => { const m = Object.assign({}, cen); TEXT_SPEC.forEach(([k]) => { if (draft[k]) m[k] = draft[k]; }); Object.keys(IMG_SPEC).forEach((k) => { if (draft[k]) m[k] = draft[k]; }); return m; };
-  $('#bback', el).onclick = () => drawBranchList(sheet(`${head('ตั้งค่าสาขา')}`));
-  $('#pvw', el).onclick = async () => {
-    readText();
-    const box = $('#spv', el);
-    box.innerHTML = ''; box.classList.remove('hidden');
-    box.appendChild(await drawDoc(receiptOps(sampleBill(), merged())));
-    box.scrollIntoView({ behavior: 'smooth' });
-  };
-  $('#save', el).onclick = async (e) => {
-    if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ต', true);
-    readText();
-    const bf = $('#bfrom', el); if (bf) draft.from = bf.value;
-    if (draft.src === 'POS' && !/^\d{4}-\d{2}-\d{2}$/.test(draft.from || '')) return toast('เลือกวันที่เริ่มตัดสต็อกจาก PBD POS', true);
-    if (draft.src !== (b.src || '') && !confirm(`เปลี่ยนสาขา ${b.name} ให้ตัดสต็อกจาก ${draft.src === 'POS' ? 'PBD POS ตั้งแต่ ' + draft.from : draft.src === 'LOYVERSE' ? 'Loyverse' : 'ค่ากลาง'}?`)) return;
-    const btn = e.currentTarget; btn.disabled = true; btn.textContent = 'กำลังบันทึก…';
-    try {
-      const fields = {}; TEXT_SPEC.forEach(([k]) => { fields[k] = draft[k] || ''; });
-      const images = {}; Object.keys(changedImg).forEach((k) => { images[k] = draft[k] || ''; });
-      const j = await api('saveBranch', { branch: b.id, src: draft.src || '', from: draft.src === 'POS' ? draft.from : '', fields, images });
-      S.brAdmin = j.branches || [];
-      toast('บันทึกตั้งค่าสาขาแล้ว');
-      try { applyData(await api('bootstrap', {}), Date.now()); } catch (x) { /* ได้ค่าใหม่รอบถัดไป */ }
-      drawBranchList(sheet(`${head('ตั้งค่าสาขา')}`));
-    } catch (x) { toast(x.message, true); btn.disabled = false; btn.textContent = 'บันทึก'; }
-  };
-}
-
 function openShopSettings() {
   if (!user().admin) return;
   const cur = (S.data && S.data.settings) || {};
