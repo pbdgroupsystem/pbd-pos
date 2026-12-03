@@ -143,6 +143,14 @@ function loadScript(src) {
 
 /* ---------- api ---------- */
 async function api(action, payload = {}) {
+  try { return await api1(action, payload); }
+  catch (e) {   // เน็ตมือถือหลุดชั่วครู่ / Google ตัดการเชื่อมต่อ → ลองใหม่อีก 1 ครั้งก่อนแจ้ง
+    if (!e.net || !/^(printReceivers|printPoll|bootstrap|branchAdmin|items|customers|outstanding|bills|stock|reqList)/.test(action)) throw e;   // ลองซ้ำเฉพาะงานอ่านข้อมูล (กันส่งบิล/งานพิมพ์ซ้ำ)
+    await new Promise((r) => setTimeout(r, 1500));
+    return api1(action, payload);
+  }
+}
+async function api1(action, payload) {
   if (!CFG.API_URL || CFG.API_URL.includes('PUT_')) throw new Error('ยังไม่ได้ตั้งค่า API_URL ใน config.js');
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 45000);
@@ -157,7 +165,7 @@ async function api(action, payload = {}) {
     return j;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('เซิร์ฟเวอร์ตอบช้า ลองใหม่อีกครั้ง');
-    if (e instanceof TypeError) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้');
+    if (e instanceof TypeError) { const n = new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ (ตรวจเน็ตแล้วกดลองใหม่)'); n.net = true; throw n; }
     throw e;
   } finally { clearTimeout(t); }
 }
