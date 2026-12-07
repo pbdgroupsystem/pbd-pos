@@ -161,7 +161,7 @@ async function api1(action, payload) {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }
     }), new Promise((_, rej) => setTimeout(() => { const e = new Error('timeout'); e.name = 'AbortError'; rej(e); }, 46000))]);   // WebView เก่ายกเลิก fetch ไม่ได้
     const j = await res.json();
-    if (!j.ok) { const e = new Error(j.error || 'เกิดข้อผิดพลาด'); e.auth = j.auth; throw e; }
+    if (!j.ok) { const e = new Error(j.error || 'เกิดข้อผิดพลาด'); e.auth = j.auth; e.reg = j.reg; e.pending = j.pending; throw e; }
     return j;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('เซิร์ฟเวอร์ตอบช้า ลองใหม่อีกครั้ง');
@@ -351,13 +351,90 @@ async function startLogin() {
     try { pic = (liff.getDecodedIDToken() || {}).picture || ''; } catch (x) {}
     let j;
     try { j = await api('login', { idToken }); }
-    catch (e) { if (/expired/i.test(e.message) && relogin()) return; throw e; }
+    catch (e) {
+      if (/expired/i.test(e.message) && relogin()) return;
+      if (e.reg || e.pending) {   // LINE นี้ยังไม่ผูกกับพนักงาน → ลงทะเบียนด้วยรหัสพนักงาน · หรือรออนุมัติ
+        store.del('liffRelogin'); msg.textContent = '';
+        let lineName = '';
+        try { lineName = (await liff.getProfile()).displayName || ''; } catch (x) {}
+        return e.pending ? showRegPending() : showRegister(idToken, lineName);
+      }
+      throw e;
+    }
     store.del('liffRelogin');
     finishLogin(j, t0, pic);
   } catch (e) {
     store.del('loginPending');
     msg.textContent = e.message;
   }
+}
+
+/* ---------- ลงทะเบียนครั้งแรก: จับคู่ LINE กับรหัสพนักงาน (EID) → รอผู้ดูแลอนุมัติใน PBD CONNECT+ ---------- */
+function regBox(html) {
+  const b = $('#regBox');
+  ['#loginBtn', '#qrBtn'].forEach((s) => $(s).classList.toggle('hidden', !!html));
+  stopQr();
+  b.classList.toggle('hidden', !html);
+  b.innerHTML = html || '';
+  return b;
+}
+function regBack() { regBox(''); $('#loginMsg').textContent = ''; }
+function showRegister(idToken, lineName, err) {
+  const b = regBox(`<h3 style="font-size:18px;margin:0 0 4px">ลงทะเบียนเข้าใช้งาน</h3>
+    <div class="mut small" style="margin-bottom:10px">บัญชี LINE นี้ยังไม่ได้ผูกกับพนักงาน — กรอกรหัสพนักงาน (รหัสเดียวกับระบบสแกนหน้า)</div>
+    <input class="inp num" id="regEmp" inputmode="numeric" maxlength="6" placeholder="รหัสพนักงาน เช่น 5012" style="font-size:20px;letter-spacing:2px">
+    <div class="small" id="regErr" style="color:var(--red);min-height:18px;margin:6px 0">${esc(err || '')}</div>
+    <button class="btn pri block" id="regNext">ถัดไป</button>
+    <button class="btn block" id="regCancel" style="margin-top:8px">ยกเลิก</button>`);
+  const inp = $('#regEmp'), go = async () => {
+    const no = inp.value.trim();
+    if (!/^\d{1,6}$/.test(no)) { $('#regErr').textContent = 'กรอกรหัสพนักงานเป็นตัวเลข'; return; }
+    $('#regNext').disabled = true; $('#regErr').textContent = 'กำลังตรวจรหัส…';
+    try {
+      const j = await api('register', { idToken, empId: no, preview: 1 });
+      if (j.pending) return showRegPending();
+      if (j.registered) return startLogin();
+      showRegConfirm(idToken, lineName, j);
+    } catch (e) { $('#regErr').textContent = e.message; $('#regNext').disabled = false; }
+  };
+  $('#regNext').onclick = go;
+  inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $('#regCancel').onclick = regBack;
+  setTimeout(() => inp.focus(), 50);
+  return b;
+}
+function showRegConfirm(idToken, lineName, p) {
+  const teams = p.teams || [];
+  regBox(`<h3 style="font-size:18px;margin:0 0 8px">ใช่คุณหรือไม่?</h3>
+    <div class="card" style="padding:12px;margin-bottom:10px;line-height:1.8">
+      <div>รหัสพนักงาน <b>${esc(p.empId)}</b></div><div>ชื่อ <b>${esc(p.name)}</b></div><div>สาขา <b>${esc(p.branch || '-')}</b></div></div>
+    ${teams.length ? `<label class="f">ทีมที่ขาย</label><select class="inp" id="regTeam"><option value="">— เลือกทีม —</option>${teams.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>` : ''}
+    <div class="small" id="regErr" style="color:var(--red);min-height:18px;margin:6px 0"></div>
+    <div class="mut small" style="margin-bottom:10px">กดยืนยันเพื่อส่งคำขอ ผู้ดูแลระบบจะตรวจสอบและอนุมัติใน PBD CONNECT+</div>
+    <button class="btn pri block" id="regOk">ใช่ ยืนยัน</button>
+    <button class="btn block" id="regNo" style="margin-top:8px">ไม่ใช่ · กรอกใหม่</button>`);
+  $('#regNo').onclick = () => showRegister(idToken, lineName);
+  $('#regOk').onclick = async () => {
+    const team = teams.length ? $('#regTeam').value : '';
+    if (teams.length && !team) { $('#regErr').textContent = 'เลือกทีมที่คุณขาย'; return; }
+    $('#regOk').disabled = true; $('#regErr').textContent = 'กำลังส่งคำขอ…';
+    try {
+      const j = await api('register', { idToken, empId: p.empId, team, lineName });
+      if (j.registered) return startLogin();
+      showRegPending();
+    } catch (e) {
+      if (/LINE|token/i.test(e.message)) return showRegister(idToken, lineName, e.message + ' — กดเข้าสู่ระบบด้วย LINE ใหม่');
+      $('#regErr').textContent = e.message; $('#regOk').disabled = false;
+    }
+  };
+}
+function showRegPending() {
+  regBox(`<h3 style="font-size:18px;margin:0 0 6px">รอผู้ดูแลระบบอนุมัติ</h3>
+    <div class="mut" style="margin-bottom:12px">ส่งคำขอลงทะเบียนแล้ว เมื่อได้รับอนุมัติ กดปุ่มด้านล่างเพื่อเข้าใช้งาน</div>
+    <button class="btn pri block" id="regRetry">ตรวจสอบอีกครั้ง</button>
+    <button class="btn block" id="regCancel" style="margin-top:8px">กลับ</button>`);
+  $('#regRetry').onclick = () => { regBox(''); startLogin(); };
+  $('#regCancel').onclick = regBack;
 }
 
 function finishLogin(j, t0, pic) {
