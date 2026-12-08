@@ -1156,7 +1156,8 @@ const PROVINCES = ['กรุงเทพมหานคร', 'กระบี�
   'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี', 'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์',
   'อุทัยธานี', 'อุบลราชธานี'];
 const CUST_FIELDS = [
-  ['name', 'ชื่อลูกค้า *', 'text', 120], ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
+  ['name', 'ชื่อลูกค้า *', 'text', 120], ['idCard', 'เลขบัตรประชาชน 13 หลัก (ต้องมีเมื่อขายผ่อน / ค้างชำระ)', 'text', 13],
+  ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
   ['address', 'ที่อยู่', 'text', 300], ['district', 'เขต/อำเภอ', 'text', 80], ['province', 'จังหวัด', 'text', 80],
   ['zip', 'รหัสไปรษณีย์', 'text', 5], ['country', 'ประเทศ', 'text', 60], ['code', 'รหัสลูกค้า', 'text', 60],
   ['note', 'หมายเหตุ', 'text', 300]
@@ -1215,10 +1216,18 @@ function openCustomerForm(c, onSaved, prefill) {
     <button class="btn block" id="cidcard" style="margin-bottom:4px">🪪 สแกนบัตรประชาชน · กรอกชื่อและที่อยู่ให้</button>
     ${CUST_FIELDS.map(([k, label, type, max]) => `<label class="f">${label}</label>` + (k === 'code'
       ? `<div class="row"><input class="inp" id="c_${k}" maxlength="${max}" value="${esc(d[k] || '')}"><button class="btn" id="cscan">สแกน</button></div>`
-      : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
+      : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' || k === 'idCard' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
     <datalist id="provList">${PROVINCES.map((p) => `<option value="${p}">`).join('')}</datalist>
     ${isNew && locs().length > 1 ? `<label class="f">ทีมที่ดูแลลูกค้า</label><select class="inp" id="c_loc">${locs().map((l) => `<option value="${esc(l.id)}" ${l.id === d.loc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : ''}
+    <div id="crisk"></div>
     <button class="btn pri block" id="csave" style="margin-top:14px">บันทึก</button>`);
+  const idIn = $('#c_idCard', el);
+  idIn.oninput = () => {
+    const v = idIn.value.replace(/\D/g, '').slice(0, 13);
+    if (idIn.value !== v) idIn.value = v;
+    riskBanner($('#crisk', el), v);
+  };
+  if (d.idCard) riskBanner($('#crisk', el), d.idCard);
   $('#cscan', el).onclick = () => {
     const keep = readForm();
     openScanner((code) => { openCustomerForm(c, onSaved); Object.keys(keep).forEach((k) => { const i = $('#c_' + k); if (i) i.value = keep[k]; }); $('#c_code').value = code; });
@@ -1243,6 +1252,10 @@ function openCustomerForm(c, onSaved, prefill) {
     if (f.phone && (digits.length < 9 || digits.length > 10)) return toast('เบอร์โทรไม่ถูกต้อง (9–10 หลัก)', true);
     if (f.zip && !/^\d{5}$/.test(f.zip)) return toast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', true);
     if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) return toast('อีเมลไม่ถูกต้อง', true);
+    f.idCard = f.idCard.replace(/\D/g, '');
+    if (f.idCard && !idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
+    const dupId = f.idCard && myCustomers().find((x) => x.id !== d.id && x.idCard === f.idCard);
+    if (dupId && !confirm(`มีลูกค้า "${dupId.name}" ที่ใช้เลขบัตรนี้อยู่แล้ว — บันทึกซ้ำ?`)) return;
     const dup = myCustomers().find((x) => x.id !== d.id && ((digits && x.phone.replace(/\D/g, '') === digits) || (f.code && x.code === f.code)));
     if (dup && !confirm(`มีลูกค้า "${dup.name}" ที่ใช้${f.code && dup.code === f.code ? 'รหัสลูกค้า' : 'เบอร์'}นี้แล้ว บันทึกเป็นอีกคนหรือไม่?`)) return;
     const locSel = $('#c_loc', el);
@@ -1329,7 +1342,106 @@ function openPay() {
       const pr = $('#pref', el); payRef = pr ? pr.value.trim() : '';
     }
     if (payRef) note = (st.method === 'other' ? 'ชำระด้วย ' : 'อ้างอิงโอน: ') + payRef + (note ? ' · ' + note : '');
-    createBill({ method: st.method, cash, change, note, customer, cust: cc, payRef });
+    const go = (riskReq) => createBill({ method: st.method, cash, change, note, customer, cust: cc, payRef, riskReq });
+    if (!needRiskCheck(bal)) return go('');
+    const btn = $('#confirm', el);
+    btn.disabled = true; btn.textContent = 'กำลังตรวจรายชื่อลูกค้า…';
+    riskGate(cc, t + bal).then((r) => { if (r) go(r === true ? '' : r); })
+      .finally(() => { if (document.body.contains(btn)) { btn.disabled = false; btn.textContent = 'ยืนยัน'; } });
+  };
+}
+
+/* ---------- ตรวจรายชื่อลูกค้ากับฐานข้อมูลความเสี่ยง (ขายผ่อน / ค้างชำระ) ---------- */
+const RISK_TH = { BLACKLIST: 'Blacklist', HIGH: 'ความเสี่ยงสูง', RETURN: 'เคยคืนสินค้า' };
+function idCardOk(id) {
+  if (!/^\d{13}$/.test(id)) return false;
+  let s = 0;
+  for (let i = 0; i < 12; i++) s += +id[i] * (13 - i);
+  return (11 - (s % 11)) % 10 === +id[12];
+}
+/** ต้องตรวจเมื่อเป็นการขาย (ไม่ใช่รับชำระอย่างเดียว) ที่มีค้างชำระ หรือมีรายการขายผ่อน */
+const needRiskCheck = (bal) => !S.cart.every(isCollect) && (bal > 0 || S.cart.some((l) => !isCollect(l) && l.plan && l.plan.kind === 'inst'));
+function riskHtml(r) {
+  if (!r.level) return '<div class="banner" style="border-color:var(--ok);color:var(--ok)">✓ ไม่พบในฐานข้อมูลความเสี่ยง</div>';
+  const col = r.level === 'RETURN' ? 'var(--warn)' : 'var(--red)';
+  return `<div class="banner" style="display:block;border-color:${col};color:${col}"><b>⚠ ${esc(RISK_TH[r.level])}</b>
+    ${r.need ? ' — ต้องขออนุมัติการขายจาก HQ ก่อนขายผ่อน / ค้างชำระ' : ' — แจ้งเตือนเท่านั้น ขายได้ตามปกติ'}
+    ${(r.items || []).slice(0, 3).map((x) => `<div class="small" style="color:var(--tx);margin-top:4px">${esc(RISK_TH[x.level])}${x.reason ? ' · ' + esc(x.reason) : ''}${x.branch ? ' · สาขา ' + esc(x.branch) : ''}${x.date ? ' · ' + esc(x.date) : ''}</div>`).join('')}</div>`;
+}
+let riskSeq = 0;
+async function riskBanner(box, id) {
+  if (!box) return;
+  const my = ++riskSeq;
+  if (!id) { box.innerHTML = ''; return; }
+  if (id.length < 13) { box.innerHTML = ''; return; }
+  if (!idCardOk(id)) { box.innerHTML = '<div class="banner">เลขบัตรประชาชนไม่ถูกต้อง — ตรวจเลขอีกครั้ง</div>'; return; }
+  if (!navigator.onLine) { box.innerHTML = '<div class="banner">ออฟไลน์ — ยังตรวจรายชื่อความเสี่ยงไม่ได้ (จะตรวจอีกครั้งตอนขาย)</div>'; return; }
+  box.innerHTML = '<div class="mut small" style="margin-top:6px">กำลังตรวจรายชื่อในฐานข้อมูลความเสี่ยง…</div>';
+  try { const r = await api('riskCheck', { idCard: id }); if (my === riskSeq) box.innerHTML = riskHtml(r); }
+  catch (e) { if (my === riskSeq) box.innerHTML = `<div class="banner">ตรวจไม่ได้: ${esc(e.message)}</div>`; }
+}
+/** คืนค่า: false = ห้ามขายตอนนี้ · true = ขายได้ · 'RK-…' = ขายได้ด้วยคำอนุมัติจาก HQ */
+async function riskGate(cc, amount) {
+  if (!cc) { toast('ขายผ่อน / ค้างชำระ ต้องเลือกลูกค้าจากรายชื่อ (มีเลขบัตรประชาชน)', true); return false; }
+  if (!cc.idCard || !idCardOk(cc.idCard)) {
+    toast('ขายผ่อน / ค้างชำระ ต้องใส่เลขบัตรประชาชนลูกค้าก่อน', true);
+    openCustomerForm(cc, (c) => { setCartCust(c.id); openPay(); });
+    return false;
+  }
+  if (!navigator.onLine) { toast('ต้องต่ออินเทอร์เน็ตเพื่อตรวจรายชื่อลูกค้าก่อนขายผ่อน / ค้างชำระ', true); return false; }
+  let r;
+  try { r = await api('riskCheck', { idCard: cc.idCard }); }
+  catch (e) { toast('ตรวจรายชื่อลูกค้าไม่ได้ — ยังขายไม่ได้: ' + e.message, true); return false; }
+  if (!r.level) return true;
+  if (!r.need) {
+    return confirm(`⚠ ลูกค้า ${cc.name} ${RISK_TH[r.level]}\n${(r.items || []).map((x) => '• ' + (x.reason || RISK_TH[x.level]) + (x.date ? ' (' + x.date + ')' : '')).join('\n')}\n\nขายต่อ?`);
+  }
+  try { await loadReqs(); } catch (e) { /* ใช้รายการเดิม */ }
+  const ok = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'APPROVED' && Date.now() - q.decidedAt < 864e5);
+  if (ok) return ok.id;
+  openRiskReq(cc, r, amount);
+  return false;
+}
+function openRiskReq(cc, r, amount) {
+  const pend = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'PENDING');
+  const rej = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'REJECTED' && Date.now() - q.decidedAt < 864e5);
+  const el = sheet(`${head('ลูกค้าต้องขออนุมัติการขาย')}
+    <div class="li" style="display:block;padding:8px 0"><b>${esc(cc.name)}</b><div class="mut small">บัตร ${esc(cc.idCard)}${cc.phone ? ' · ' + esc(cc.phone) : ''}</div></div>
+    ${riskHtml(r)}
+    ${rej ? `<div class="banner" style="margin-top:8px">HQ ไม่อนุมัติครั้งล่าสุด${rej.note ? ': ' + esc(rej.note) : ''} (${esc(rej.decidedBy || '')})</div>` : ''}
+    ${pend ? `<div class="banner" style="margin-top:8px">ส่งคำขอแล้ว ${dt(pend.at)} · รอแอดมินใหญ่ (HQ) อนุมัติ</div>
+        <button class="btn block" id="rkr" style="margin-top:12px">ตรวจสถานะอีกครั้ง</button>
+        <button class="btn block" id="rkc" style="margin-top:8px">ยกเลิกคำขอ</button>`
+      : `<label class="f">เหตุผล / ข้อมูลเพิ่มเติมถึง HQ</label><input class="inp" id="rkn" maxlength="150" placeholder="เช่น ลูกค้าวางดาวน์เพิ่ม / มีผู้ค้ำ">
+        <button class="btn pri block" id="rks" style="margin-top:12px">ขออนุมัติการขายมายัง HQ</button>`}
+    <div class="mut small" style="margin-top:10px">อนุมัติแล้วกด "ยืนยัน" ในหน้าชำระเงินอีกครั้ง · คำอนุมัติใช้ได้ 1 บิล ภายใน 24 ชม.</div>`);
+  const back = () => { closeSheet(); openPay(); };
+  const rs = $('#rks', el);
+  if (rs) rs.onclick = async () => {
+    rs.disabled = true;
+    try {
+      const j = await api('reqCreate', { type: 'RISK', loc: S.loc, custId: cc.id, custName: cc.name, idCard: cc.idCard, amount,
+        items: S.cart.filter((l) => !isCollect(l)).map((l) => l.name).join(', '), reason: $('#rkn', el).value.trim() });
+      toast(j.message || 'ส่งคำขอแล้ว');
+      await loadReqs().catch(() => {});
+      if (j.direct) return back();
+      openRiskReq(cc, r, amount);
+    } catch (e) { rs.disabled = false; toast(e.message, true); }
+  };
+  const rr = $('#rkr', el);
+  if (rr) rr.onclick = async () => {
+    rr.disabled = true;
+    await loadReqs().catch((e) => toast(e.message, true));
+    const q = ((S.reqs && S.reqs.list) || []).find((x) => x.id === pend.id);
+    if (q && q.status === 'APPROVED') { toast('HQ อนุมัติแล้ว — กดยืนยันเพื่อขาย'); return back(); }
+    openRiskReq(cc, r, amount);
+  };
+  const rc = $('#rkc', el);
+  if (rc) rc.onclick = async () => {
+    rc.disabled = true;
+    try { const j = await api('reqCancel', { id: pend.id }); toast(j.message); } catch (e) { toast(e.message, true); }
+    await loadReqs().catch(() => {});
+    back();
   };
 }
 
@@ -1356,7 +1468,7 @@ function createBill(p) {
     shiftId: sh ? sh.id : '', type: S.cart.every(isCollect) ? 'COLLECT' : 'SALE', lines,
     subtotal: total, discount: 0, total, balance: cartBalance(), method: p.method,
     cash: p.cash, change: p.change, note: p.note, payRef: p.payRef || '', points: cartPoints(), customer: p.customer, synced: 0,
-    customerId: p.cust ? p.cust.id : '',
+    customerId: p.cust ? p.cust.id : '', riskReq: p.riskReq || '',
     cust: p.cust ? { name: p.cust.name, phone: p.cust.phone, addr: custAddr(p.cust), code: p.cust.code } : null
   };
   S.bills.unshift(bill);
@@ -1365,6 +1477,7 @@ function createBill(p) {
   render();
   showReceipt(bill, true);
   if (S.prn.auto && S.prn.mode !== 'none') printBill(bill);
+  if (p.riskReq) api('reqUse', { id: p.riskReq, billId: bill.id }).then(() => loadReqs()).catch(() => {});
   syncNow();
 }
 
@@ -1523,10 +1636,10 @@ function renderApprove(v) {
   }
   const inbox = reqInbox(), mine = rs.list.filter((q) => q.mine);
   const card = (q, act) => `<div class="li" style="display:block">
-      <div class="row"><span class="tag ${q.type === 'VOID' ? 'err' : 'wait'}">${q.type === 'VOID' ? 'ขอยกเลิกบิล' : 'ขอพิมพ์ซ้ำ'}</span>
-        <b class="sp num" style="margin-left:6px">${esc(q.billId)}</b><span class="mut small">${dt(q.at)}</span></div>
+      <div class="row"><span class="tag ${q.type === 'VOID' || q.type === 'RISK' ? 'err' : 'wait'}">${q.type === 'RISK' ? 'ขออนุมัติขายลูกค้าเสี่ยง' : q.type === 'VOID' ? 'ขอยกเลิกบิล' : 'ขอพิมพ์ซ้ำ'}</span>
+        <b class="sp num" style="margin-left:6px">${q.type === 'RISK' ? '' : esc(q.billId)}</b><span class="mut small">${dt(q.at)}</span></div>
       <div class="small" style="margin-top:4px">${esc(locName(q.loc))} · ขอโดย ${esc(q.byName)}${q.reason ? ' · ' + esc(q.reason) : ''}</div>
-      ${act ? `<div class="row" style="gap:8px;margin-top:8px"><button class="btn" data-bv="${esc(q.billId)}" style="flex:none">ดูบิล</button>
+      ${act ? `<div class="row" style="gap:8px;margin-top:8px">${q.type === 'RISK' ? '' : `<button class="btn" data-bv="${esc(q.billId)}" style="flex:none">ดูบิล</button>`}
         <button class="btn" data-rj="${esc(q.id)}" style="flex:1">ไม่อนุมัติ</button><button class="btn ok" data-ap="${esc(q.id)}" style="flex:1">อนุมัติ</button></div>`
       : `<div class="small" style="margin-top:4px"><span class="tag ${q.status === 'PENDING' ? 'wait' : q.status === 'REJECTED' ? 'err' : 'ok'}">${esc(q.statusTh)}</span>
         <span class="mut">${q.decidedBy ? esc(q.decidedBy) + ' ' + dt(q.decidedAt) : ''}${q.note ? ' · ' + esc(q.note) : ''}</span></div>`}</div>`;
@@ -1534,7 +1647,7 @@ function renderApprove(v) {
     <div class="row" style="margin-bottom:8px"><h2 class="sp" style="font-size:20px">คำขออนุมัติ</h2><button class="btn" id="rqr" style="flex:none">รีเฟรช</button></div>
     ${isApprover() ? `<div class="card"><h3 style="font-size:16px">รอคุณอนุมัติ · ${inbox.length}</h3>
       <div class="list">${inbox.map((q) => card(q, true)).join('') || '<div class="mut">ไม่มีคำขอที่รออนุมัติ</div>'}</div>
-      <div class="mut small" style="margin-top:6px">พิมพ์ซ้ำ: หัวหน้าทีม / ผู้จัดการที่ดูแลทีม · ยกเลิกบิล: แอดมินสาขา / แอดมินใหญ่</div></div>` : ''}
+      <div class="mut small" style="margin-top:6px">พิมพ์ซ้ำ: หัวหน้าทีม / ผู้จัดการที่ดูแลทีม · ยกเลิกบิล: แอดมินสาขา / แอดมินใหญ่ · ขายลูกค้าเสี่ยง: แอดมินใหญ่ (HQ)</div></div>` : ''}
     <div class="card"><h3 style="font-size:16px">คำขอของฉัน (3 วันล่าสุด)</h3>
       <div class="list">${mine.map((q) => card(q, false)).join('') || '<div class="mut">ยังไม่มีคำขอ</div>'}</div></div>`;
   $('#rqr', v).onclick = () => { S.reqs.at = 0; render(); };
