@@ -1547,8 +1547,11 @@ setTimeout(() => { if (S.session && navigator.onLine) loadReqs().catch(() => {})
 function receiptBtns(bill, fresh) {
   const today = ymd(bill.createdAt) === ymd(Date.now());
   let h = '';
-  if (fresh || (today && canReprintDirect())) {
-    h += `<button class="btn pri sp" id="pr">${fresh ? 'พิมพ์' : 'พิมพ์ซ้ำ'}</button><button class="btn sp" id="sh">แชร์รูป</button>`;
+  const done = printsDone(bill);
+  if (!bill.void && done < 2) {
+    h += `<button class="btn pri sp" id="pr">พิมพ์ใบที่ ${done + 1} · ${prnLabel(done + 1)}</button><button class="btn sp" id="sh">แชร์รูป</button>`;
+  } else if (fresh || (today && canReprintDirect())) {
+    h += `<button class="btn pri sp" id="pr">พิมพ์ซ้ำ (สำเนา)</button><button class="btn sp" id="sh">แชร์รูป</button>`;
   } else if (!today) {
     h += '<div class="mut small sp">พิมพ์ซ้ำได้เฉพาะวันที่ขาย</div>';
   } else if (!bill.void) {
@@ -1580,9 +1583,10 @@ function bindReceiptBtns(el, bill, fresh) {
     bindReceiptBtns(el, bill, fresh);
   };
   const on = (id, fn) => { const b = $(id, el); if (b) b.onclick = fn; };
-  on('#pr', () => {
-    if (!fresh && ymd(bill.createdAt) !== ymd(Date.now())) return toast('พิมพ์ซ้ำได้เฉพาะวันที่ขาย', true);
-    printBill(copy);
+  on('#pr', async () => {
+    if (!fresh && printsDone(bill) >= 2 && ymd(bill.createdAt) !== ymd(Date.now())) return toast('พิมพ์ซ้ำได้เฉพาะวันที่ขาย', true);
+    await printBill(bill);
+    redraw();
   });
   on('#sh', async () => shareCanvas(await receiptCanvas(copy), `receipt-${bill.id}.png`));
   on('#vd', () => voidBill(bill.id));
@@ -1590,12 +1594,12 @@ function bindReceiptBtns(el, bill, fresh) {
     const q = reprintReady(bill.id);
     if (!q) return;
     e.target.disabled = true;
-    try { await api('reqUse', { id: q.id }); if (q.status !== 'USED') { q.status = 'USED'; q.usedAt = Date.now(); } await printBill(copy); }
+    try { await api('reqUse', { id: q.id }); if (q.status !== 'USED') { q.status = 'USED'; q.usedAt = Date.now(); } await printBill(bill); }
     catch (x) { toast(x.message, true); }
     loadReqs().then(redraw).catch(redraw);
   });
   on('#rqp', () => askReqReason('ขอพิมพ์ซ้ำ ' + bill.id, 'เหตุผล (ไม่บังคับ)', ['กระดาษติด/พิมพ์ไม่ออก', 'ลูกค้าขอเพิ่ม', 'ใบเสร็จหาย'], false,
-    (r) => sendReq('REPRINT', bill, r, () => { closeSheet(); printBill(copy); }).then(redraw)));
+    (r) => sendReq('REPRINT', bill, r, () => { closeSheet(); printBill(bill); }).then(redraw)));
   on('#rqv', () => askReqReason('ขอยกเลิกบิล ' + bill.id, 'เหตุผลที่ยกเลิกบิล *', ['ลูกค้ายกเลิก', 'คีย์ผิด', 'เปลี่ยนสินค้า'], true,
     (r) => sendReq('VOID', bill, r, () => voidBill(bill.id, r)).then(redraw)));
   $$('[data-rqc]', el).forEach((b) => { b.onclick = async () => {
@@ -2826,7 +2830,8 @@ function receiptOps(b, stIn) {
   ops.push(...multiline(st.address, { scale: 0.85 }));
   if (st.phone) ops.push({ t: 'text', s: 'โทร ' + st.phone, align: 'center', scale: 0.85 });
   ops.push(...multiline(st.header, { scale: 0.85 }));
-  if (b.copy) ops.push({ t: 'text', s: '*** สำเนา (พิมพ์ซ้ำ ' + dt(Date.now()) + ') ***', align: 'center', bold: true, scale: 0.85 });
+  if (b.printNo === 1 || b.printNo === 2) ops.push({ t: 'text', s: '*** ' + prnLabel(b.printNo) + ' ***', align: 'center', bold: true, scale: 0.95 });
+  else if (b.copy) ops.push({ t: 'text', s: '*** สำเนาใบพิมพ์ซ้ำ (' + dt(Date.now()) + ') ***', align: 'center', bold: true, scale: 0.85 });
   ops.push(
     { t: 'hr' },
     { t: 'row', l: 'เลขที่', r: b.id, scale: 0.85 },
@@ -3140,7 +3145,24 @@ async function printOps(ops, local, opts = {}) {
     return false;
   } finally { printing = false; }
 }
-const printBill = (b) => printOps(receiptOps(b));
+/** จำนวนครั้งที่พิมพ์ใบเสร็จของแต่ละบิล (เก็บในเครื่องนี้)
+ *  ใบที่ 1 = สำหรับลูกค้า · ใบที่ 2 = สำหรับเจ้าหน้าที่ (2 ใบแรกไม่ต้องขออนุมัติ) · ใบที่ 3 ขึ้นไป = สำเนาพิมพ์ซ้ำ */
+const PRN_CNT_KEY = 'pos_print_cnt';
+function prnCnt() { try { return JSON.parse(localStorage.getItem(PRN_CNT_KEY) || '{}'); } catch (e) { return {}; } }
+const printsDone = (b) => prnCnt()[b.id] || 0;
+const prnLabel = (n) => n === 1 ? 'สำหรับลูกค้า' : n === 2 ? 'สำหรับเจ้าหน้าที่' : 'สำเนาพิมพ์ซ้ำ';
+const printBill = async (b) => {
+  const n = (prnCnt()[b.id] || 0) + 1;
+  const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3 })));
+  if (ok) {   // นับเฉพาะใบที่ส่งพิมพ์สำเร็จ
+    const m = prnCnt();
+    m[b.id] = Math.max(m[b.id] || 0, n);
+    const keys = Object.keys(m);
+    if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach((k) => delete m[k]);
+    try { localStorage.setItem(PRN_CNT_KEY, JSON.stringify(m)); } catch (e) { /* เต็ม: ข้าม */ }
+  }
+  return ok;
+};
 
 /* ---------- แอป PBD POS (APK): เครื่องพิมพ์ SUNMI ในตัว / Bluetooth SPP ผ่าน window.PBDNative ---------- */
 const NCB = {};
@@ -3232,7 +3254,8 @@ async function relaySend(ops) {
     toast('กำลังส่งไปพิมพ์…');
     const r = await api('printSend', { target: p.target, loc: S.loc || '', ops: packOps(ops) });
     toast('ส่งไปพิมพ์ที่ ' + (r.name || p.targetName || 'เครื่องรับ') + ' แล้ว');
-  } catch (e) { toast('ส่งไปพิมพ์ไม่ได้: ' + e.message, true); }
+    return true;
+  } catch (e) { toast('ส่งไปพิมพ์ไม่ได้: ' + e.message, true); return false; }
 }
 const RECV = { timer: 0, busy: false, skip: {}, auto: false, retry: 0 };
 const recvName = () => S.prn.recvName || `${deviceModel()} · ${S.loc ? locName(S.loc) : ''}`;
