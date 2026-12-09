@@ -1156,10 +1156,10 @@ const PROVINCES = ['กรุงเทพมหานคร', 'กระบี�
   'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี', 'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์',
   'อุทัยธานี', 'อุบลราชธานี'];
 const CUST_FIELDS = [
-  ['code', 'เลขบัตรประชาชน/รหัสลูกค้า', 'text', 60],
-  ['name', 'ชื่อลูกค้า *', 'text', 120], ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
+  ['name', 'ชื่อลูกค้า *', 'text', 120], ['idCard', 'เลขบัตรประชาชน 13 หลัก (ต้องมีเมื่อขายผ่อน / ค้างชำระ)', 'text', 13],
+  ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
   ['address', 'ที่อยู่', 'text', 300], ['district', 'เขต/อำเภอ', 'text', 80], ['province', 'จังหวัด', 'text', 80],
-  ['zip', 'รหัสไปรษณีย์', 'text', 5], ['country', 'ประเทศ', 'text', 60],
+  ['zip', 'รหัสไปรษณีย์', 'text', 5], ['country', 'ประเทศ', 'text', 60], ['code', 'รหัสลูกค้า', 'text', 60],
   ['note', 'หมายเหตุ', 'text', 300]
 ];
 const myCustomers = () => S.customers.filter((c) => mine(c.loc));
@@ -1216,14 +1216,18 @@ function openCustomerForm(c, onSaved, prefill) {
     <button class="btn block" id="cidcard" style="margin-bottom:4px">🪪 สแกนบัตรประชาชน · กรอกชื่อและที่อยู่ให้</button>
     ${CUST_FIELDS.map(([k, label, type, max]) => `<label class="f">${label}</label>` + (k === 'code'
       ? `<div class="row"><input class="inp" id="c_${k}" maxlength="${max}" value="${esc(d[k] || '')}"><button class="btn" id="cscan">สแกน</button></div>`
-      : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
+      : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' || k === 'idCard' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
     <datalist id="provList">${PROVINCES.map((p) => `<option value="${p}">`).join('')}</datalist>
     ${isNew && locs().length > 1 ? `<label class="f">ทีมที่ดูแลลูกค้า</label><select class="inp" id="c_loc">${locs().map((l) => `<option value="${esc(l.id)}" ${l.id === d.loc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : ''}
     <div id="crisk"></div>
     <button class="btn pri block" id="csave" style="margin-top:14px">บันทึก</button>`);
-  const idIn = $('#c_code', el);
-  idIn.oninput = () => riskBanner($('#crisk', el), idDigits(idIn.value));
-  if (idDigits(d.code || d.idCard || '')) riskBanner($('#crisk', el), idDigits(d.code || d.idCard));
+  const idIn = $('#c_idCard', el);
+  idIn.oninput = () => {
+    const v = idIn.value.replace(/\D/g, '').slice(0, 13);
+    if (idIn.value !== v) idIn.value = v;
+    riskBanner($('#crisk', el), v);
+  };
+  if (d.idCard) riskBanner($('#crisk', el), d.idCard);
   $('#cscan', el).onclick = () => {
     const keep = readForm();
     openScanner((code) => { openCustomerForm(c, onSaved); Object.keys(keep).forEach((k) => { const i = $('#c_' + k); if (i) i.value = keep[k]; }); $('#c_code').value = code; });
@@ -1248,9 +1252,8 @@ function openCustomerForm(c, onSaved, prefill) {
     if (f.phone && (digits.length < 9 || digits.length > 10)) return toast('เบอร์โทรไม่ถูกต้อง (9–10 หลัก)', true);
     if (f.zip && !/^\d{5}$/.test(f.zip)) return toast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', true);
     if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) return toast('อีเมลไม่ถูกต้อง', true);
-    f.idCard = idDigits(f.code);
-    if (RISK_ON && f.idCard && !idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
-    if (f.idCard) f.code = f.idCard;
+    f.idCard = f.idCard.replace(/\D/g, '');
+    if (f.idCard && !idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
     const dupId = f.idCard && myCustomers().find((x) => x.id !== d.id && x.idCard === f.idCard);
     if (dupId && !confirm(`มีลูกค้า "${dupId.name}" ที่ใช้เลขบัตรนี้อยู่แล้ว — บันทึกซ้ำ?`)) return;
     const dup = myCustomers().find((x) => x.id !== d.id && ((digits && x.phone.replace(/\D/g, '') === digits) || (f.code && x.code === f.code)));
@@ -1350,10 +1353,6 @@ function openPay() {
 
 /* ---------- ตรวจรายชื่อลูกค้ากับฐานข้อมูลความเสี่ยง (ขายผ่อน / ค้างชำระ) ---------- */
 const RISK_TH = { BLACKLIST: 'Blacklist', HIGH: 'ความเสี่ยงสูง', RETURN: 'เคยคืนสินค้า' };
-/** ปิด/เปิดการตรวจรายชื่อลูกค้ากับฐานข้อมูลความเสี่ยง (ปิดไว้ก่อน ธ.ค. 2569 · เปิดใช้: เปลี่ยนเป็น true) */
-const RISK_ON = false;
-/** ช่องเลขบัตรประชาชน/รหัสลูกค้า: ถ้าเป็นตัวเลข 13 หลัก (มีขีด/เว้นวรรคได้) = เลขบัตร · อย่างอื่น = รหัสลูกค้า */
-const idDigits = (v) => { const t = String(v || '').trim(); return /^[\d\s-]+$/.test(t) && t.replace(/\D/g, '').length === 13 ? t.replace(/\D/g, '') : ''; };
 function idCardOk(id) {
   if (!/^\d{13}$/.test(id)) return false;
   let s = 0;
@@ -1361,7 +1360,7 @@ function idCardOk(id) {
   return (11 - (s % 11)) % 10 === +id[12];
 }
 /** ต้องตรวจเมื่อเป็นการขาย (ไม่ใช่รับชำระอย่างเดียว) ที่มีค้างชำระ หรือมีรายการขายผ่อน */
-const needRiskCheck = (bal) => RISK_ON && !S.cart.every(isCollect) && (bal > 0 || S.cart.some((l) => !isCollect(l) && l.plan && l.plan.kind === 'inst'));
+const needRiskCheck = (bal) => !S.cart.every(isCollect) && (bal > 0 || S.cart.some((l) => !isCollect(l) && l.plan && l.plan.kind === 'inst'));
 function riskHtml(r) {
   if (!r.level) return '<div class="banner" style="border-color:var(--ok);color:var(--ok)">✓ ไม่พบในฐานข้อมูลความเสี่ยง</div>';
   const col = r.level === 'RETURN' ? 'var(--warn)' : 'var(--red)';
@@ -1371,9 +1370,10 @@ function riskHtml(r) {
 }
 let riskSeq = 0;
 async function riskBanner(box, id) {
-  if (!box || !RISK_ON) return;
+  if (!box) return;
   const my = ++riskSeq;
-  if (!id || id.length < 13) { box.innerHTML = ''; return; }
+  if (!id) { box.innerHTML = ''; return; }
+  if (id.length < 13) { box.innerHTML = ''; return; }
   if (!idCardOk(id)) { box.innerHTML = '<div class="banner">เลขบัตรประชาชนไม่ถูกต้อง — ตรวจเลขอีกครั้ง</div>'; return; }
   if (!navigator.onLine) { box.innerHTML = '<div class="banner">ออฟไลน์ — ยังตรวจรายชื่อความเสี่ยงไม่ได้ (จะตรวจอีกครั้งตอนขาย)</div>'; return; }
   box.innerHTML = '<div class="mut small" style="margin-top:6px">กำลังตรวจรายชื่อในฐานข้อมูลความเสี่ยง…</div>';
@@ -1383,7 +1383,6 @@ async function riskBanner(box, id) {
 /** คืนค่า: false = ห้ามขายตอนนี้ · true = ขายได้ · 'RK-…' = ขายได้ด้วยคำอนุมัติจาก HQ */
 async function riskGate(cc, amount) {
   if (!cc) { toast('ขายผ่อน / ค้างชำระ ต้องเลือกลูกค้าจากรายชื่อ (มีเลขบัตรประชาชน)', true); return false; }
-  if (!cc.idCard && idCardOk(idDigits(cc.code))) cc.idCard = idDigits(cc.code);
   if (!cc.idCard || !idCardOk(cc.idCard)) {
     toast('ขายผ่อน / ค้างชำระ ต้องใส่เลขบัตรประชาชนลูกค้าก่อน', true);
     openCustomerForm(cc, (c) => { setCartCust(c.id); openPay(); });
