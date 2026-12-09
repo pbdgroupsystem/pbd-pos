@@ -1156,7 +1156,7 @@ const PROVINCES = ['กรุงเทพมหานคร', 'กระบี�
   'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี', 'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์',
   'อุทัยธานี', 'อุบลราชธานี'];
 const CUST_FIELDS = [
-  ['name', 'ชื่อลูกค้า *', 'text', 120], ['idCard', 'เลขบัตรประชาชน 13 หลัก (ต้องมีเมื่อขายผ่อน / ค้างชำระ)', 'text', 13],
+  ['idCard', 'รหัสลูกค้า / เลขบัตรประชาชน 13 หลัก *', 'text', 13], ['name', 'ชื่อลูกค้า *', 'text', 120],
   ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
   ['address', 'ที่อยู่', 'text', 300], ['district', 'เขต/อำเภอ', 'text', 80], ['province', 'จังหวัด', 'text', 80],
   ['zip', 'รหัสไปรษณีย์', 'text', 5], ['country', 'ประเทศ', 'text', 60], ['code', 'รหัสลูกค้า', 'text', 60],
@@ -1214,12 +1214,12 @@ function openCustomerForm(c, onSaved, prefill) {
   if (isNew && prefill) { if (/^[0-9\- ]{6,}$/.test(prefill)) d.phone = prefill; else d.name = prefill; }
   const el = sheet(`${head(isNew ? 'สร้างลูกค้า' : 'แก้ไขลูกค้า')}
     <button class="btn block" id="cidcard" style="margin-bottom:4px">🪪 สแกนบัตรประชาชน · กรอกชื่อและที่อยู่ให้</button>
+    <div id="crisk"></div>
     ${CUST_FIELDS.map(([k, label, type, max]) => `<label class="f">${label}</label>` + (k === 'code'
       ? `<div class="row"><input class="inp" id="c_${k}" maxlength="${max}" value="${esc(d[k] || '')}"><button class="btn" id="cscan">สแกน</button></div>`
       : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' || k === 'idCard' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
     <datalist id="provList">${PROVINCES.map((p) => `<option value="${p}">`).join('')}</datalist>
     ${isNew && locs().length > 1 ? `<label class="f">ทีมที่ดูแลลูกค้า</label><select class="inp" id="c_loc">${locs().map((l) => `<option value="${esc(l.id)}" ${l.id === d.loc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : ''}
-    <div id="crisk"></div>
     <button class="btn pri block" id="csave" style="margin-top:14px">บันทึก</button>`);
   const idIn = $('#c_idCard', el);
   idIn.oninput = () => {
@@ -1253,10 +1253,12 @@ function openCustomerForm(c, onSaved, prefill) {
     if (f.zip && !/^\d{5}$/.test(f.zip)) return toast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', true);
     if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) return toast('อีเมลไม่ถูกต้อง', true);
     f.idCard = f.idCard.replace(/\D/g, '');
-    if (f.idCard && !idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
+    if (!f.idCard) { $('#c_idCard', el).focus(); return toast('ใส่รหัสลูกค้า / เลขบัตรประชาชน 13 หลัก', true); }
+    if (!idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
+    if (!f.code) f.code = f.idCard;
     const dupId = f.idCard && myCustomers().find((x) => x.id !== d.id && x.idCard === f.idCard);
     if (dupId && !confirm(`มีลูกค้า "${dupId.name}" ที่ใช้เลขบัตรนี้อยู่แล้ว — บันทึกซ้ำ?`)) return;
-    const dup = myCustomers().find((x) => x.id !== d.id && ((digits && x.phone.replace(/\D/g, '') === digits) || (f.code && x.code === f.code)));
+    const dup = myCustomers().find((x) => x.id !== d.id && x !== dupId && ((digits && x.phone.replace(/\D/g, '') === digits) || (f.code && x.code === f.code)));
     if (dup && !confirm(`มีลูกค้า "${dup.name}" ที่ใช้${f.code && dup.code === f.code ? 'รหัสลูกค้า' : 'เบอร์'}นี้แล้ว บันทึกเป็นอีกคนหรือไม่?`)) return;
     const locSel = $('#c_loc', el);
     const rec = Object.assign({}, d, f, {
