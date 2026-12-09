@@ -278,10 +278,11 @@ async function syncNow(manual) {
       const batch = pend.slice(i, i + 25).map((b) => ({
         id: b.id, loc: b.loc, createdAt: b.createdAt, sellerId: b.sellerId, sellerName: b.sellerName, device: b.device,
         shiftId: b.shiftId, lines: b.lines, discount: b.discount, method: b.method, cash: b.cash, change: b.change, note: b.note,
-        customer: b.customer || '', customerId: b.customerId || '', type: b.type || 'SALE'
+        customer: b.customer || '', customerId: b.customerId || '', type: b.type || 'SALE', prints: prnCnt()[b.id] || 0
       }));
       const j = await api('syncBills', { bills: batch });
       j.results.forEach((r) => {
+        if (r.ok && prnCnt()[r.id]) api('printMark', { billId: r.id, n: prnCnt()[r.id] }).catch(() => {});   // นับใบที่พิมพ์ก่อนบิลขึ้นเซิร์ฟเวอร์
         const b = S.bills.find((x) => x.id === r.id);
         if (!b) return;
         if (r.ok) { b.synced = Date.now(); delete b.err; } else b.err = r.error;
@@ -1576,6 +1577,8 @@ function reqNotes(bill) {
       ${q.status === 'PENDING' ? `<button class="btn" data-rqc="${esc(q.id)}" style="flex:none;padding:4px 10px">ยกเลิกคำขอ</button>` : ''}</div>`).join('');
 }
 function bindReceiptBtns(el, bill, fresh) {
+  if (!el._pcSync) { el._pcSync = 1; syncPrintCount(bill.id).then((ch) => { if (ch && document.body.contains(el)) redrawBtns(); }); }
+  const redrawBtns = () => redraw();
   const copy = fresh ? bill : Object.assign({}, bill, { copy: true });
   const redraw = () => {
     const rb = $('#rbtn', el); if (rb) rb.innerHTML = receiptBtns(bill, fresh);
@@ -3150,16 +3153,33 @@ async function printOps(ops, local, opts = {}) {
 const PRN_CNT_KEY = 'pos_print_cnt';
 function prnCnt() { try { return JSON.parse(localStorage.getItem(PRN_CNT_KEY) || '{}'); } catch (e) { return {}; } }
 const printsDone = (b) => prnCnt()[b.id] || 0;
+function setPrnCnt(id, n) {
+  const m = prnCnt();
+  if ((m[id] || 0) >= n) return false;
+  m[id] = n;
+  const keys = Object.keys(m);
+  if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach((k) => delete m[k]);
+  try { localStorage.setItem(PRN_CNT_KEY, JSON.stringify(m)); } catch (e) { /* เต็ม: ข้าม */ }
+  return true;
+}
+/** ดึงจำนวนใบที่พิมพ์แล้วจากเซิร์ฟเวอร์ (นับรวมทุกเครื่อง) · คืน true ถ้ามีเครื่องอื่นพิมพ์เพิ่ม */
+async function syncPrintCount(id) {
+  const lb = S.bills.find((x) => x.id === id);
+  if (!navigator.onLine || (lb && !lb.synced)) return false;
+  try {
+    const j = await Promise.race([api('printCount', { billId: id }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000))]);
+    return setPrnCnt(id, (j.counts || {})[id] || 0);
+  } catch (e) { return false; }
+}
 const prnLabel = (n) => n === 1 ? 'สำหรับลูกค้า' : n === 2 ? 'สำหรับเจ้าหน้าที่' : 'สำเนาพิมพ์ซ้ำ';
 const printBill = async (b) => {
+  await syncPrintCount(b.id);
   const n = (prnCnt()[b.id] || 0) + 1;
   const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3 })));
-  if (ok) {   // นับเฉพาะใบที่ส่งพิมพ์สำเร็จ
-    const m = prnCnt();
-    m[b.id] = Math.max(m[b.id] || 0, n);
-    const keys = Object.keys(m);
-    if (keys.length > 3000) keys.slice(0, keys.length - 3000).forEach((k) => delete m[k]);
-    try { localStorage.setItem(PRN_CNT_KEY, JSON.stringify(m)); } catch (e) { /* เต็ม: ข้าม */ }
+  if (ok) {   // นับเฉพาะใบที่ส่งพิมพ์สำเร็จ · แจ้งเซิร์ฟเวอร์ให้นับรวมทุกเครื่อง
+    setPrnCnt(b.id, n);
+    const lb = S.bills.find((x) => x.id === b.id);
+    if (navigator.onLine && !(lb && !lb.synced)) api('printMark', { billId: b.id, n }).catch(() => {});
   }
   return ok;
 };
