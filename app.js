@@ -266,6 +266,7 @@ async function syncNow(manual) {
   if (S.syncing || !S.session) return;
   if (!navigator.onLine) { if (manual) toast('ยังไม่มีอินเทอร์เน็ต บิลเก็บไว้ในเครื่องแล้ว'); return; }
   S.syncing = true; renderBadge();
+  loadRiskCache(manual);
   try {
     const dc = S.customers.filter((c) => c.dirty && mine(c.loc));
     if (dc.length) {
@@ -1371,6 +1372,39 @@ function riskHtml(r) {
     ${r.need ? ' — ต้องขออนุมัติการขายจาก HQ ก่อนขายผ่อน / ค้างชำระ' : ' — แจ้งเตือนเท่านั้น ขายได้ตามปกติ'}
     ${(r.items || []).slice(0, 3).map((x) => `<div class="small" style="color:var(--tx);margin-top:4px">${esc(RISK_TH[x.level])}${x.reason ? ' · ' + esc(x.reason) : ''}${x.branch ? ' · สาขา ' + esc(x.branch) : ''}${x.date ? ' · ' + esc(x.date) : ''}</div>`).join('')}</div>`;
 }
+/* แคชฐานข้อมูลความเสี่ยงในเครื่อง (เก็บเป็นรหัสแฮชของเลขบัตร ไม่เก็บเลขบัตรของคนในรายชื่อ) → ตรวจได้แม้ไม่มีเน็ต */
+const RISK_CACHE_TTL = 30 * 60000;
+async function sha256hex(t) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+  return Array.prototype.map.call(new Uint8Array(buf), (x) => ('0' + x.toString(16)).slice(-2)).join('');
+}
+async function loadRiskCache(force) {
+  const c = store.get('risk', null);
+  if (!navigator.onLine || !S.session || (!force && c && Date.now() - c.at < RISK_CACHE_TTL)) return;
+  try {
+    const j = await api('riskList', {});
+    if (j && j.salt && j.map) store.set('risk', { at: Date.now(), salt: j.salt, map: j.map });
+  } catch (e) { /* ใช้แคชเดิม */ }
+}
+async function riskFromCache(id) {
+  const c = store.get('risk', null);
+  if (!c || !c.map || !window.crypto || !crypto.subtle) return null;
+  const hits = c.map[(await sha256hex(c.salt + id)).slice(0, 24)] || [];
+  const rank = { BLACKLIST: 3, HIGH: 2, RETURN: 1 };
+  let level = '';
+  hits.forEach((h) => { if (!level || rank[h.level] > rank[level]) level = h.level; });
+  return { idCard: id, level, need: level === 'BLACKLIST' || level === 'HIGH', items: hits, cached: true, cacheAt: c.at };
+}
+/** ตรวจลูกค้า: มีเน็ต = ถามเซิร์ฟเวอร์ (ข้อมูลล่าสุด) · ไม่มีเน็ต/ถามไม่ได้ = ใช้แคชในเครื่อง · คืน null ถ้าไม่มีทั้งสองทาง */
+async function riskLookup(id) {
+  if (navigator.onLine) {
+    try {
+      return await Promise.race([api('riskCheck', { idCard: id }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000))]);
+    } catch (e) { /* ตกไปใช้แคช */ }
+  }
+  try { return await riskFromCache(id); } catch (e) { return null; }
+}
+const riskCacheNote = (r) => r && r.cached ? `<div class="mut small" style="margin-top:4px">ตรวจจากข้อมูลในเครื่อง (อัปเดต ${dt(r.cacheAt)})</div>` : '';
 let riskSeq = 0;
 async function riskBanner(box, id) {
   if (!box) return;
@@ -1378,10 +1412,10 @@ async function riskBanner(box, id) {
   if (!id) { box.innerHTML = ''; return; }
   if (id.length < 13) { box.innerHTML = ''; return; }
   if (!idCardOk(id)) { box.innerHTML = '<div class="banner">เลขบัตรประชาชนไม่ถูกต้อง — ตรวจเลขอีกครั้ง</div>'; return; }
-  if (!navigator.onLine) { box.innerHTML = '<div class="banner">ออฟไลน์ — ยังตรวจรายชื่อความเสี่ยงไม่ได้ (จะตรวจอีกครั้งตอนขาย)</div>'; return; }
   box.innerHTML = '<div class="mut small" style="margin-top:6px">กำลังตรวจรายชื่อในฐานข้อมูลความเสี่ยง…</div>';
-  try { const r = await api('riskCheck', { idCard: id }); if (my === riskSeq) box.innerHTML = riskHtml(r); }
-  catch (e) { if (my === riskSeq) box.innerHTML = `<div class="banner">ตรวจไม่ได้: ${esc(e.message)}</div>`; }
+  const r = await riskLookup(id);
+  if (my !== riskSeq) return;
+  box.innerHTML = r ? riskHtml(r) + riskCacheNote(r) : '<div class="banner">ยังตรวจรายชื่อความเสี่ยงไม่ได้ (ไม่มีเน็ต และยังไม่มีข้อมูลในเครื่อง)</div>';
 }
 /** คืนค่า: false = ห้ามขายตอนนี้ · true = ขายได้ · 'RK-…' = ขายได้ด้วยคำอนุมัติจาก HQ */
 async function riskGate(cc, amount) {
@@ -1391,17 +1425,21 @@ async function riskGate(cc, amount) {
     openCustomerForm(cc, (c) => { setCartCust(c.id); openPay(); });
     return false;
   }
-  if (!navigator.onLine) { toast('ต้องต่ออินเทอร์เน็ตเพื่อตรวจรายชื่อลูกค้าก่อนขายผ่อน / ค้างชำระ', true); return false; }
-  let r;
-  try { r = await api('riskCheck', { idCard: cc.idCard }); }
-  catch (e) { toast('ตรวจรายชื่อลูกค้าไม่ได้ — ยังขายไม่ได้: ' + e.message, true); return false; }
+  const r = await riskLookup(cc.idCard);
+  if (!r) {   // ไม่มีเน็ตและยังไม่เคยโหลดข้อมูลความเสี่ยงลงเครื่อง → ให้ขายได้ (ทำงานแบบออฟไลน์) แต่เตือนก่อน
+    return confirm('ยังตรวจรายชื่อความเสี่ยงของลูกค้าไม่ได้ (ไม่มีอินเทอร์เน็ต และยังไม่มีข้อมูลในเครื่อง)\n\nขายต่อ?');
+  }
   if (!r.level) return true;
   if (!r.need) {
     return confirm(`⚠ ลูกค้า ${cc.name} ${RISK_TH[r.level]}\n${(r.items || []).map((x) => '• ' + (x.reason || RISK_TH[x.level]) + (x.date ? ' (' + x.date + ')' : '')).join('\n')}\n\nขายต่อ?`);
   }
-  try { await loadReqs(); } catch (e) { /* ใช้รายการเดิม */ }
+  if (navigator.onLine) { try { await loadReqs(); } catch (e) { /* ใช้รายการเดิม */ } }
   const ok = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'APPROVED' && Date.now() - q.decidedAt < 864e5);
   if (ok) return ok.id;
+  if (!navigator.onLine) {
+    toast(`ลูกค้า ${cc.name} อยู่ในรายชื่อ ${RISK_TH[r.level]} — ต้องต่อเน็ตเพื่อขออนุมัติการขายจาก HQ (ขายสดจบในบิลได้ตามปกติ)`, true);
+    return false;
+  }
   openRiskReq(cc, r, amount);
   return false;
 }
@@ -2887,6 +2925,8 @@ function receiptOps(b, stIn) {
     ops.push({ t: 'img', src: st.footerQr, w: 0.5, crisp: true });
     ops.push(...multiline(st.footerQrLabel, { scale: 0.85 }));
   }
+  const pu = user() || {};
+  ops.push({ t: 'text', s: 'พิมพ์จากเครื่อง POS ของ ' + (pu.name || '-') + (S.loc ? ' · ทีม ' + S.loc : '') + ' · ' + dt(Date.now()), align: 'center', scale: 0.75 });
   ops.push({ t: 'gap', h: 1 });
   return ops;
 }
