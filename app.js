@@ -297,6 +297,7 @@ async function syncNow(manual) {
         if (S.data) { S.data.outstanding = o.outstanding || []; S.data.outAt = t0; store.set('data', S.data); }
       } catch (x) { /* ใช้รายการเดิม */ }
     }
+    autoCloseShifts();
     const sh = S.shifts.filter((s) => s.dirty);
     if (sh.length) {
       const j = await api('syncShifts', { shifts: sh });
@@ -966,6 +967,58 @@ function manualCollect() {
 
 /* ---------- shifts ---------- */
 const openShift = (loc = S.loc) => S.shifts.find((s) => s.loc === loc && !s.closeAt);
+// กะปิดเองตอน 23:00 เวลาไทย ของวันที่เปิด (เปิดหลัง 23:00 → ปิด 23:00 ของวันถัดไป)
+const SHIFT_CLOSE_HOUR = 23, SHIFT_AUTO_NOTE = 'ปิดอัตโนมัติ 23:00';
+function shiftCutoff(openAt) {
+  const OFF = 7 * 3600e3, DAY = 864e5, t = openAt + OFF;
+  let c = Math.floor(t / DAY) * DAY + SHIFT_CLOSE_HOUR * 3600e3;
+  if (t >= c) c += DAY;
+  return c - OFF;
+}
+/** ปิดกะที่เลย 23:00 แล้ว (ทำในเครื่อง จึงใช้ได้แม้ออฟไลน์) คืนจำนวนกะที่ปิด */
+function autoCloseShifts(now = Date.now()) {
+  let n = 0;
+  S.shifts.forEach((s) => {
+    if (s.closeAt) return;
+    const cut = shiftCutoff(s.openAt);
+    if (now < cut) return;
+    const t = shiftTotals(s);
+    Object.assign(s, { closeAt: cut, cashSales: t.by.cash, expected: t.expected, counted: null, diff: null, bills: t.bills,
+      note: s.note ? s.note + ' · ' + SHIFT_AUTO_NOTE : SHIFT_AUTO_NOTE, autoClosed: 1, dirty: true });
+    n++;
+  });
+  if (n) saveShifts();
+  return n;
+}
+/** กะของทีมนี้สำหรับบิลใหม่ ถ้ายังไม่มีจะเปิดให้เอง (เงินตั้งต้น 0) */
+function ensureShift(by) {
+  autoCloseShifts();
+  let sh = openShift();
+  if (sh || !S.loc) return sh;
+  sh = { id: `SH-${S.loc}-${randomId(6)}`, loc: S.loc, userId: by.id, userName: by.name, openAt: Date.now(), openingCash: 0,
+    autoOpened: 1, dirty: true };
+  S.shifts.push(sh);
+  saveShifts();
+  return sh;
+}
+/** กรอกเงินนับจริงให้กะที่ปิดอัตโนมัติ (ปิดตอน 23:00 โดยยังไม่ได้นับเงิน) */
+function countShiftCash(s) {
+  const exp = s.expected != null ? s.expected : shiftTotals(s).expected;
+  const el = sheet(`${head('นับเงินกะ ' + dt(s.openAt))}
+    <div class="list"><div class="li"><span class="sp">ปิดกะ</span><span class="num">${dt(s.closeAt)}</span></div>
+      <div class="li"><b class="sp">เงินสดที่ควรมี</b><b class="num">${baht(exp)}</b></div></div>
+    <label class="f">นับเงินสดจริง (บาท)</label><input class="inp num" id="kc" type="number" inputmode="decimal">
+    <label class="f">หมายเหตุ</label><input class="inp" id="kn" maxlength="120">
+    <button class="btn pri block" id="ks" style="margin-top:12px">บันทึก</button>`);
+  $('#ks', el).onclick = () => {
+    const v = $('#kc', el).value;
+    if (v === '') return toast('กรอกเงินสดที่นับได้', true);
+    const note = $('#kn', el).value.trim();
+    Object.assign(s, { counted: r2(parseFloat(v)), diff: r2(parseFloat(v) - exp), dirty: true });
+    if (note) s.note = s.note ? s.note + ' · ' + note : note;
+    saveShifts(); closeSheet(); render(); syncNow();
+  };
+}
 function shiftTotals(s) {
   const bs = S.bills.filter((b) => b.shiftId === s.id && !b.void);
   const by = { cash: 0, transfer: 0, qr: 0, other: 0 };
@@ -1498,7 +1551,7 @@ function newBillId() {
 
 function createBill(p) {
   const u = user();
-  const sh = openShift();
+  const sh = ensureShift(u);
   const lines = S.cart.map((l) => ({
     id: l.id, name: l.name, qty: lineQty(l), price: l.price, due: l.due, stage: l.stage, plan: l.plan,
     refBill: l.refBill || '', refLine: l.refLine || 0, comment: l.comment || '', discReason: l.discReason || ''
@@ -1764,11 +1817,13 @@ function renderBills(v) {
 
 /* ----- shift ----- */
 function renderShift(v) {
+  autoCloseShifts();
   const s = openShift();
   const hist = S.shifts.filter((x) => x.closeAt && x.loc === S.loc).sort((a, b) => b.closeAt - a.closeAt).slice(0, 10);
   if (!S.loc) { v.innerHTML = '<div class="card mut">เลือกทีมก่อน</div>'; return; }
   if (!s) {
     v.innerHTML = `${banners()}<div class="card"><h3>เปิดกะ · ${esc(locName(S.loc))}</h3>
+      <div class="mut small">กะจะเปิดเองเมื่อขายบิลแรก (เงินตั้งต้น 0) และปิดเองตอน 23:00 · ถ้ามีเงินทอนตั้งต้น ใส่แล้วกดเปิดกะก่อนขายได้</div>
       <label class="f">เงินทอนตั้งต้นในกระเป๋า (บาท)</label><input class="inp num" id="oc" type="number" inputmode="decimal" placeholder="0">
       <button class="btn pri block" id="open" style="margin-top:12px">เปิดกะ</button></div>${shiftHist(hist)}`;
     $('#open', v).onclick = () => {
@@ -1779,9 +1834,10 @@ function renderShift(v) {
     };
   } else {
     const t = shiftTotals(s);
-    v.innerHTML = `${banners()}<div class="card"><div class="row"><h3 class="sp">กะที่เปิดอยู่ · ${esc(locName(s.loc))}</h3><span class="mut small">เปิด ${dt(s.openAt)}</span></div>
+    v.innerHTML = `${banners()}<div class="card"><div class="row"><h3 class="sp">กะที่เปิดอยู่ · ${esc(locName(s.loc))}</h3><span class="mut small">เปิด ${dt(s.openAt)}${s.autoOpened ? ' (อัตโนมัติ)' : ''}</span></div>
+      <div class="mut small">ถ้ายังไม่กดปิดกะ ระบบจะปิดเองตอน ${dt(shiftCutoff(s.openAt))}</div>
       <div class="list" style="margin-top:6px">
-        <div class="li"><span class="sp">เงินตั้งต้น</span><span class="num">${baht(s.openingCash)}</span></div>
+        <div class="li"><span class="sp">เงินตั้งต้น</span><span class="num">${baht(s.openingCash)}</span><button class="btn" id="eoc" style="margin-left:8px">แก้</button></div>
         ${Object.keys(METHOD).map((m) => `<div class="li"><span class="sp">${m === 'cash' ? 'ขายเงินสด' : METHOD[m]}</span><span class="num">${baht(t.by[m])}</span></div>`).join('')}
         <div class="li"><span class="sp">จำนวนบิล (เครื่องนี้)</span><span class="num">${t.bills}</span></div>
         <div class="li"><b class="sp">เงินสดที่ควรมี</b><b class="num">${baht(t.expected)}</b></div>
@@ -1790,6 +1846,12 @@ function renderShift(v) {
       <div class="row" style="margin-top:6px"><span class="sp mut">ส่วนต่าง</span><span class="num" id="df">-</span></div>
       <label class="f">หมายเหตุ</label><input class="inp" id="sn" maxlength="120">
       <button class="btn pri block" id="close" style="margin-top:12px">ปิดกะ</button></div>${shiftHist(hist)}`;
+    $('#eoc', v).onclick = () => {
+      const x = prompt('เงินทอนตั้งต้นในกระเป๋า (บาท)', String(s.openingCash || 0));
+      if (x == null || x.trim() === '' || isNaN(parseFloat(x))) return;
+      s.openingCash = r2(parseFloat(x)); s.dirty = true;
+      saveShifts(); render(); syncNow();
+    };
     const cc = $('#cc', v);
     cc.oninput = () => { const d = r2((parseFloat(cc.value) || 0) - t.expected); $('#df', v).textContent = cc.value === '' ? '-' : sbaht(d); };
     $('#close', v).onclick = () => {
@@ -1806,12 +1868,17 @@ function renderShift(v) {
   $$('[data-sh]', v).forEach((b) => {
     b.onclick = () => { const x = S.shifts.find((y) => y.id === b.dataset.sh); if (x) printOps(shiftOps(x, shiftTotals(x))); };
   });
+  $$('[data-cnt]', v).forEach((b) => {
+    b.onclick = () => { const x = S.shifts.find((y) => y.id === b.dataset.cnt); if (x) countShiftCash(x); };
+  });
 }
 function shiftHist(h) {
   if (!h.length) return '';
   return `<div class="card list"><div class="mut small">กะที่ปิดแล้ว (เครื่องนี้)</div>${h.map((s) => `
-    <div class="li"><div class="sp"><div class="num">${dt(s.closeAt)}</div><div class="mut small">${esc(s.userName)} · ${s.bills} บิล</div></div>
-    <div style="text-align:right"><div class="num">${baht(s.counted)}</div><div class="small ${s.diff ? '' : 'mut'}" style="${s.diff < 0 ? 'color:#ff7b80' : ''}">ต่าง ${sbaht(s.diff)}</div></div>
+    <div class="li"><div class="sp"><div class="num">${dt(s.closeAt)}</div><div class="mut small">${esc(s.userName)} · ${s.bills} บิล${s.autoClosed ? ' · ปิดอัตโนมัติ' : ''}</div></div>
+    ${s.counted == null ? `<div style="text-align:right"><div class="num">${baht(s.expected)}</div><div class="small" style="color:#ffb547">ยังไม่นับเงิน</div></div>
+    <button class="btn pri" data-cnt="${esc(s.id)}">นับเงิน</button>`
+    : `<div style="text-align:right"><div class="num">${baht(s.counted)}</div><div class="small ${s.diff ? '' : 'mut'}" style="${s.diff < 0 ? 'color:#ff7b80' : ''}">ต่าง ${sbaht(s.diff)}</div></div>`}
     ${S.prn.mode !== 'none' ? `<button class="btn" data-sh="${esc(s.id)}">พิมพ์</button>` : ''}</div>`).join('')}</div>`;
 }
 
@@ -3457,8 +3524,9 @@ function boot() {
   window.addEventListener('online', () => { renderBadge(); render(); syncNow(); refreshData(); });
   window.addEventListener('offline', () => { renderBadge(); render(); });
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; if (S.view === 'settings') render(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNow(); });
-  setInterval(() => syncNow(), 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (autoCloseShifts()) render(); syncNow(); } });
+  autoCloseShifts();
+  setInterval(() => { if (autoCloseShifts() && (S.view === 'shift' || S.view === 'sell')) render(); syncNow(); }, 30000);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
   if (S.session) {
