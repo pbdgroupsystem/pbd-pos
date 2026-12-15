@@ -2873,6 +2873,9 @@ function receiptOps(b, stIn) {
   ops.push(...multiline(st.header, { scale: 0.85 }));
   if (b.printNo === 1 || b.printNo === 2) ops.push({ t: 'text', s: '*** ' + prnLabel(b.printNo) + ' ***', align: 'center', bold: true, scale: 0.95 });
   else if (b.copy) ops.push({ t: 'text', s: '*** สำเนาใบพิมพ์ซ้ำ (' + dt(Date.now()) + ') ***', align: 'center', bold: true, scale: 0.85 });
+  // ชื่อเครื่องที่พิมพ์ อยู่ติดข้อความพิมพ์ซ้ำ/หัวใบ (ส่วนหัวบิล) กันตัดท้ายบิลทิ้ง
+  const pu = user() || {};
+  ops.push({ t: 'text', s: 'พิมพ์จากเครื่อง POS ของ ' + (pu.name || '-') + (S.loc ? ' · ทีม ' + S.loc : '') + ' · ' + dt(Date.now()), align: 'center', scale: 0.75 });
   ops.push(
     { t: 'hr' },
     { t: 'row', l: 'เลขที่', r: b.id, scale: 0.85 },
@@ -2925,8 +2928,6 @@ function receiptOps(b, stIn) {
     ops.push({ t: 'img', src: st.footerQr, w: 0.5, crisp: true });
     ops.push(...multiline(st.footerQrLabel, { scale: 0.85 }));
   }
-  const pu = user() || {};
-  ops.push({ t: 'text', s: 'พิมพ์จากเครื่อง POS ของ ' + (pu.name || '-') + (S.loc ? ' · ทีม ' + S.loc : '') + ' · ' + dt(Date.now()), align: 'center', scale: 0.75 });
   ops.push({ t: 'gap', h: 1 });
   return ops;
 }
