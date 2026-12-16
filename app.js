@@ -145,7 +145,7 @@ function loadScript(src) {
 async function api(action, payload = {}) {
   try { return await api1(action, payload); }
   catch (e) {   // เน็ตมือถือหลุดชั่วครู่ / Google ตัดการเชื่อมต่อ → ลองใหม่อีก 1 ครั้งก่อนแจ้ง
-    if (!e.net || !/^(printReceivers|printPoll|bootstrap|branchAdmin|items|customers|outstanding|bills|stock|reqList)/.test(action)) throw e;   // ลองซ้ำเฉพาะงานอ่านข้อมูล (กันส่งบิล/งานพิมพ์ซ้ำ)
+    if (!e.net || !/^(printReceivers|printPoll|bootstrap|branchAdmin|items|customers|outstanding|bills|stock|reqList|billGet)/.test(action)) throw e;   // ลองซ้ำเฉพาะงานอ่านข้อมูล (กันส่งบิล/งานพิมพ์ซ้ำ)
     await new Promise((r) => setTimeout(r, 1500));
     return api1(action, payload);
   }
@@ -1774,8 +1774,44 @@ function renderApprove(v) {
   }; });
   $$('[data-bv]', v).forEach((b) => { b.onclick = () => {
     const lb = S.bills.find((x) => x.id === b.dataset.bv);
-    if (lb) showReceipt(lb); else toast('บิลนี้ไม่ได้อยู่ในเครื่องนี้ — ดูได้ที่หน้ารายงาน');
+    if (lb) showReceipt(lb); else showServerBill(b.dataset.bv, b);
   }; });
+}
+
+/** ดูบิลจากเซิร์ฟเวอร์ (บิลขายจากเครื่องอื่น) — ดูอย่างเดียว ไม่มีปุ่มพิมพ์/ยกเลิก */
+async function showServerBill(id, btn) {
+  if (!navigator.onLine) return toast('บิลนี้ไม่ได้อยู่ในเครื่องนี้ — ต้องต่ออินเทอร์เน็ตเพื่อดูบิล', true);
+  if (btn) btn.disabled = true;
+  let j;
+  try { j = await api('billGet', { billId: id }); }
+  catch (e) { return toast(e.message || String(e), true); }
+  finally { if (btn) btn.disabled = false; }
+  const b = j.bill, ls = j.lines || [];
+  const isVoid = /void|ยกเลิก/i.test(b.status || '');
+  const pm = { cash: 'เงินสด', transfer: 'โอน', qr: 'QR', other: 'อื่นๆ' }[b.method] || b.method || '-';
+  const li = (k, val) => `<div class="li"><span class="sp mut">${k}</span><span>${val}</span></div>`;
+  const lines = ls.map((l) => `<div class="li" style="align-items:flex-start"><div class="sp">
+      <div>${esc(l.name)}${l.qty !== 1 ? ' × ' + l.qty : ''}</div>
+      <div class="mut small">${esc([l.kind, l.stage, l.plan].filter(Boolean).join(' · '))}${l.refBill ? ' · อ้างอิง ' + esc(l.refBill) : ''}</div>
+      ${l.bal ? `<div class="mut small">ค้างชำระ ${baht(l.bal)}</div>` : ''}
+      ${l.disc ? `<div class="mut small">ส่วนลด ${baht(l.disc)}${l.discReason ? ' (' + esc(l.discReason) + ')' : ''}</div>` : ''}
+      ${l.comment ? `<div class="mut small">${esc(l.comment)}</div>` : ''}
+    </div><span class="num">${baht(l.total)}</span></div>`).join('');
+  sheet(`${head('บิล ' + b.id)}
+    <div class="row small"><span class="tag ${isVoid ? 'void' : 'ok'}">${isVoid ? 'ยกเลิกแล้ว' : 'ในระบบ'}</span><span class="mut">ข้อมูลจากเซิร์ฟเวอร์ · ดูอย่างเดียว</span></div>
+    <div class="list" style="margin-top:8px">
+      ${li('วันที่', b.at ? dt(b.at) : '-')}${li('ทีม', esc(locName(b.loc)))}${li('ผู้ขาย', esc(b.seller || '-'))}
+      ${b.customer ? li('ลูกค้า', esc(b.customer)) : ''}${li('ชำระโดย', esc(pm))}
+    </div>
+    <h3 style="margin:12px 0 4px">รายการ</h3>
+    <div class="list">${lines || '<div class="li mut">ไม่มีรายการ</div>'}</div>
+    <div class="list" style="margin-top:8px">
+      ${b.discount ? li('ส่วนลด', baht(b.discount)) : ''}${li('<b>ยอดรวม</b>', `<b class="num">${baht(b.total)}</b>`)}
+      ${b.method === 'cash' && b.cash ? li('รับเงิน', baht(b.cash)) + li('เงินทอน', baht(b.change)) : ''}
+      ${b.balance ? li('ค้างชำระรวม', baht(b.balance)) : ''}
+    </div>
+    ${b.note ? `<div class="mut small" style="margin-top:8px">หมายเหตุ: ${esc(b.note)}</div>` : ''}
+    ${isVoid && b.voidReason ? `<div class="banner" style="margin-top:8px">ยกเลิกเพราะ: ${esc(b.voidReason)}</div>` : ''}`);
 }
 
 async function voidBill(id, presetReason) {
