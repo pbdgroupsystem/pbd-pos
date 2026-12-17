@@ -316,6 +316,7 @@ async function syncNow(manual) {
     renderBadge();
     if (S.view === 'bills' || S.view === 'sell') render();
   }
+  plogFlush();
 }
 
 /* ---------- login ---------- */
@@ -365,7 +366,7 @@ async function startLogin() {
       throw e;
     }
     store.del('liffRelogin');
-    finishLogin(j, t0, pic);
+    finishLogin(j, t0, pic, 'line');
   } catch (e) {
     store.del('loginPending');
     msg.textContent = e.message;
@@ -440,12 +441,12 @@ function showRegPending() {
   $('#regCancel').onclick = regBack;
 }
 
-function finishLogin(j, t0, pic) {
+function finishLogin(j, t0, pic, via) {
   if (S.session && S.session.user && S.session.user.id !== j.user.id) {
     S.cart = S.cart.filter((l) => !isCollect(l)); saveCart(); S.report = null;
     S.customers = S.customers.filter((c) => c.dirty); setCartCust('');
   }
-  S.session = { token: j.token, user: j.user, picture: j.picture || pic || '' };
+  S.session = { token: j.token, user: j.user, picture: j.picture || pic || '', via: via || (NATIVE ? 'qr' : 'line') };
   store.set('session', S.session);
   applyData(j, t0);
   S.authLost = false;
@@ -495,7 +496,7 @@ async function startQrLogin(external) {
         const t0 = Date.now();
         const r = await api('qrPoll', { code: j.code });
         if (!QR || QR.code !== j.code) return;
-        if (r.status === 'ok') return finishLogin(r, t0, r.picture);
+        if (r.status === 'ok') return finishLogin(r, t0, r.picture, 'qr');
         if (r.status === 'expired') { QR.end = 0; return tick(); }
       } catch (e) { /* เน็ตสะดุด ลองใหม่รอบหน้า */ }
       if (QR && QR.code === j.code) QR.timer = setTimeout(tick, 2500);
@@ -1682,7 +1683,7 @@ function bindReceiptBtns(el, bill, fresh) {
     await printBill(bill);
     redraw();
   });
-  on('#sh', async () => shareCanvas(await receiptCanvas(copy), `receipt-${bill.id}.png`));
+  on('#sh', async () => { await shareCanvas(await receiptCanvas(copy), `receipt-${bill.id}.png`); plogAdd(bill, { printNo: 0, kind: 'share', mode: 'share' }); });
   on('#vd', () => voidBill(bill.id));
   on('#pra', async (e) => {
     const q = reprintReady(bill.id);
@@ -3262,7 +3263,7 @@ async function shareCanvas(cv, name) {
 let printing = false;
 async function printOps(ops, local, opts = {}) {
   if (printing) return false;
-  if (S.prn.mode === 'relay' && !local) return relaySend(ops);
+  if (S.prn.mode === 'relay' && !local) return relaySend(ops, opts.meta);
   printing = true;
   try {
     // Bluetooth: เชื่อมต่อก่อนวาดใบเสร็จ เพื่อให้ยังอยู่ใน "การแตะ" ของผู้ใช้ (Chrome จะยอมเปิดหน้าเลือกเครื่องพิมพ์)
@@ -3319,14 +3320,64 @@ const prnLabel = (n) => n === 1 ? 'สำหรับลูกค้า' : n ===
 const printBill = async (b) => {
   await syncPrintCount(b.id);
   const n = (prnCnt()[b.id] || 0) + 1;
-  const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3 })));
+  const logId = randomId(10), relay = S.prn.mode === 'relay';
+  const meta = { billId: b.id, printNo: n, logId, device: S.device, title: 'บิล ' + b.id + ' · ใบที่ ' + n, billDevice: b.device || '', billSeller: b.sellerId || '', billSellerName: b.sellerName || '', loc: b.loc || '' };
+  const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3 })), false, { meta });
   if (ok) {   // นับเฉพาะใบที่ส่งพิมพ์สำเร็จ · แจ้งเซิร์ฟเวอร์ให้นับรวมทุกเครื่อง
     setPrnCnt(b.id, n);
+    plogAdd(b, { id: logId, printNo: n, kind: relay ? 'relay-send' : 'print' });
     const lb = S.bills.find((x) => x.id === b.id);
     if (navigator.onLine && !(lb && !lb.synced)) api('printMark', { billId: b.id, n }).catch(() => {});
   }
   return ok;
 };
+
+/* ---------- บันทึกการพิมพ์ (POS_PrintLog) ----------
+ * ทุกครั้งที่พิมพ์/ส่งพิมพ์/แชร์รูปใบเสร็จสำเร็จ → เก็บในเครื่อง (pos_plog) แล้วส่งขึ้นเซิร์ฟเวอร์เมื่อออนไลน์
+ * ใช้ตรวจย้อนว่าใบเสร็จออกจากเครื่องไหน เข้าสู่ระบบแบบไหน (LINE / QR) และเป็นเครื่องเดียวกับที่ทำบิลไหม
+ * ส่วนนี้ห้ามทำให้การพิมพ์สะดุด: ทุกอย่างอยู่ใน try/catch */
+const sessVia = () => (S.session && S.session.via) || (NATIVE ? 'qr' : 'line');
+function prnTargetName(mode) {
+  const p = S.prn;
+  if (mode === 'app') return p.ntargetName || p.ntarget || 'เครื่องพิมพ์ของแอป';
+  if (mode === 'ble') return store.get('bleName', '') || 'Bluetooth';
+  if (mode === 'sys') return 'หน้าพิมพ์ของระบบ';
+  if (mode === 'relay') return p.targetName || p.target || '';
+  return 'แชร์รูป';
+}
+function plogAdd(b, o) {
+  try {
+    const mode = o.mode || (o.kind === 'relay-print' ? (S.prn.mode === 'relay' ? 'share' : S.prn.mode) : S.prn.mode);
+    const u = (S.session && S.session.user) || {};
+    const e = {
+      id: o.id || randomId(10), billId: b.id, printNo: o.printNo || 0, kind: o.kind || 'print', at: Date.now(),
+      device: S.device, model: deviceModel(), app: NATIVE ? 'APK' : (/Line\//.test(navigator.userAgent) ? 'LINE' : 'เว็บ'), via: sessVia(),
+      userId: u.id || '', userName: u.name || '', loc: S.loc || '', mode, printer: prnTargetName(mode),
+      target: mode === 'relay' ? (S.prn.target || '') : '',
+      billDevice: b.device || '', billSeller: b.sellerId || '', billSellerName: b.sellerName || '', billLoc: b.loc || '',
+      relayFrom: o.relayFrom || '', relayDevice: o.relayDevice || '', relayLog: o.relayLog || '', again: o.again ? 1 : 0
+    };
+    const q = store.get('plog', []) || [];
+    q.push(e);
+    store.set('plog', q.slice(-500));
+    setTimeout(plogFlush, 1500);
+  } catch (x) { /* ไม่ให้กระทบการพิมพ์ */ }
+}
+let plogBusy = false;
+async function plogFlush() {
+  if (plogBusy || !S.session || !navigator.onLine) return;
+  const q = store.get('plog', []) || [];
+  if (!q.length) return;
+  plogBusy = true;
+  try {
+    const part = q.slice(0, 50);
+    const j = await api('printLog', { logs: part });
+    const done = {}; (j.saved || part.map((x) => x.id)).forEach((id) => { done[id] = 1; });
+    store.set('plog', (store.get('plog', []) || []).filter((x) => !done[x.id]));
+    if (q.length > 50) setTimeout(plogFlush, 500);
+  } catch (e) { /* เซิร์ฟเวอร์ยังไม่รองรับ / เน็ตสะดุด: เก็บไว้ส่งรอบหน้า */ }
+  finally { plogBusy = false; }
+}
 
 /* ---------- แอป PBD POS (APK): เครื่องพิมพ์ SUNMI ในตัว / Bluetooth SPP ผ่าน window.PBDNative ---------- */
 const NCB = {};
@@ -3410,13 +3461,13 @@ function unpackOps(ops) {
   const st = shopSt(S.loc);
   return (ops || []).map((o) => (o.t === 'img' && o.ref ? Object.assign({}, o, { src: st[o.ref] || '' }) : o)).filter((o) => o.t !== 'img' || o.src);
 }
-async function relaySend(ops) {
+async function relaySend(ops, meta) {
   const p = S.prn;
   if (!p.target) { toast('ยังไม่ได้เลือกเครื่องรับงานพิมพ์ — ไปที่ ตั้งค่า › เครื่องพิมพ์', true); return; }
   if (!navigator.onLine) { toast('ต้องต่ออินเทอร์เน็ตเพื่อส่งไปพิมพ์', true); return; }
   try {
     toast('กำลังส่งไปพิมพ์…');
-    const r = await api('printSend', { target: p.target, loc: S.loc || '', ops: packOps(ops) });
+    const r = await api('printSend', { target: p.target, loc: S.loc || '', ops: packOps(ops), title: meta && meta.title || '', meta: meta || null });
     toast('ส่งไปพิมพ์ที่ ' + (r.name || p.targetName || 'เครื่องรับ') + ' แล้ว');
     return true;
   } catch (e) { toast('ส่งไปพิมพ์ไม่ได้: ' + e.message, true); return false; }
@@ -3441,7 +3492,7 @@ function pqForget(ids) { store.set('pqx', (store.get('pqx', []) || []).concat(id
 function pqAdd(job) {
   const id = String(job.id || ((job.at || Date.now()) + '|' + (job.from || '')));
   if (S.pq.some((j) => j.id === id) || (store.get('pqx', []) || []).indexOf(id) >= 0) return false;   // ยกเลิกไปแล้วไม่รับซ้ำ
-  S.pq.push({ id, from: job.from || '-', title: job.title || '', at: job.at || Date.now(), got: Date.now(), ops: job.ops || [], status: 'wait', n: 0 });
+  S.pq.push({ id, from: job.from || '-', title: job.title || '', at: job.at || Date.now(), got: Date.now(), ops: job.ops || [], status: 'wait', n: 0, meta: job.meta || null });
   pqSave();
   return true;
 }
@@ -3452,7 +3503,12 @@ async function pqPrint(id, auto) {
   if (!j) return false;
   if (!j.ops || !j.ops.length) { toast('งานนี้ไม่มีข้อมูลสำหรับพิมพ์แล้ว', true); return false; }
   const ok = await printOps(unpackOps(j.ops), true, { auto: !!auto });
-  if (ok !== false) { j.status = 'done'; j.doneAt = Date.now(); j.n = (j.n || 0) + 1; pqSave(); }
+  if (ok !== false) {
+    j.status = 'done'; j.doneAt = Date.now(); j.n = (j.n || 0) + 1; pqSave();
+    const m = j.meta;
+    if (m && m.billId) plogAdd({ id: m.billId, device: m.billDevice, sellerId: m.billSeller, sellerName: m.billSellerName, loc: m.loc },
+      { printNo: m.printNo || 0, kind: 'relay-print', relayFrom: j.from, relayDevice: m.device || '', relayLog: m.logId || '', again: j.n > 1 });
+  }
   pqRefresh();
   return ok !== false;
 }
