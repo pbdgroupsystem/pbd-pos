@@ -89,7 +89,39 @@ const S = {
   view: 'sell', cat: '', q: '', itemView: store.get('itemView', 'grid'),
   syncing: false, authLost: false, report: null, installEvt: null
 };
-if (!S.device) { S.device = randomId(3); store.set('device', S.device); }
+/* ---------- รหัสเครื่อง: สำรองไว้ในคุกกี้ด้วย ----------
+   รหัสเครื่องกับเลขลำดับบิลเก็บใน localStorage ถ้าข้อมูลส่วนนี้ถูกล้าง (แต่คุกกี้ยังอยู่) เดิมแอปจะสุ่มรหัสใหม่
+   ตอนนี้ดึงรหัสเดิมคืนจากคุกกี้ พร้อมเลขลำดับบิลล่าสุดของวันนั้น เลขบิลจึงต่อจากเดิม ไม่ซ้ำกับบิลที่ส่งไปแล้ว
+   คุกกี้เก็บเลขลำดับแยกตามรหัส (pbdpos_s_<รหัส>) ถ้ามีหน้าจอสองที่ใช้คุกกี้ชุดเดียวกัน เลขบิลก็ไม่ชนกัน */
+const DEVCK = {
+  path: (location.pathname || '/').replace(/[^/]*$/, '') || '/',
+  get(n) { try { const m = new RegExp('(?:^|;\\s*)' + n + '=([^;]*)').exec(document.cookie || ''); return m ? decodeURIComponent(m[1]) : ''; } catch (e) { return ''; } },
+  set(n, v) {
+    try { document.cookie = `${n}=${encodeURIComponent(v)}; max-age=${400 * 86400}; path=${this.path}; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`; } catch (e) { /* ปิดคุกกี้: ข้าม */ }
+  }
+};
+const devOk = (c) => /^[0-9A-Z]{3}$/.test(c || '');
+function devSeqCk(code) {   // เลขลำดับบิลล่าสุดของรหัสนี้ที่จำไว้ในคุกกี้ {d, n}
+  const m = /^(\d{6})\.(\d{1,4})$/.exec(DEVCK.get('pbdpos_s_' + code));
+  return m ? { d: m[1], n: Number(m[2]) } : { d: '', n: 0 };
+}
+function devBackup(seq) {
+  if (!devOk(S.device)) return;
+  DEVCK.set('pbdpos_dev', S.device);
+  if (seq && seq.d) DEVCK.set('pbdpos_s_' + S.device, seq.d + '.' + seq.n);
+}
+if (!devOk(S.device)) {
+  const ck = DEVCK.get('pbdpos_dev');
+  if (devOk(ck)) {   // ข้อมูลในเครื่องถูกล้าง แต่คุกกี้ยังอยู่ → ใช้รหัสเดิม + เลขลำดับเดิม
+    S.device = ck;
+    const cs = devSeqCk(ck), ls = store.get('seq', { d: '', n: 0 }) || { d: '', n: 0 };
+    if (cs.d && (ls.d !== cs.d || (ls.n || 0) < cs.n)) store.set('seq', cs);
+    S.devRestored = 1;
+  } else S.device = randomId(3);
+  store.set('device', S.device);
+}
+devBackup(store.get('seq', null));
+{ const v = document.getElementById('loginVer'); if (v) v.textContent += ' · เครื่อง ' + S.device; }
 S.cart = (S.cart || []).filter((l) => l && l.plan && l.stage); // ล้างตะกร้ารูปแบบเก่า
 
 function saveBills() {
@@ -1543,10 +1575,21 @@ function openRiskReq(cc, r, amount) {
 function newBillId() {
   const d = new Date();
   const day = `${pad(d.getFullYear() % 100)}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
-  const seq = store.get('seq', { d: '', n: 0 });
+  const seq = store.get('seq', { d: '', n: 0 }) || { d: '', n: 0 };
   if (seq.d !== day) { seq.d = day; seq.n = 0; }
+  // กันเลขซ้ำ: ต่อจากเลขที่มากที่สุดระหว่าง ตัวนับในเครื่อง · คุกกี้สำรอง · บิลวันนี้ของรหัสนี้ที่ยังอยู่ในเครื่อง
+  const cs = devSeqCk(S.device);
+  if (cs.d === day && cs.n > seq.n) seq.n = cs.n;
+  const pre = `-${day}-${S.device}`;
+  (S.bills || []).forEach((b) => {
+    const i = b && b.id ? String(b.id).indexOf(pre) : -1;
+    if (i < 0) return;
+    const n = Number(String(b.id).slice(i + pre.length));
+    if (n > seq.n) seq.n = n;
+  });
   seq.n++;
   store.set('seq', seq);
+  devBackup(seq);
   return `${S.loc}-${day}-${S.device}${pad(seq.n, 3)}`;
 }
 
