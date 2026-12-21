@@ -1255,4 +1255,4 @@ QRCode.createBytes = function(buffer, rsBlocks) {
 module.exports = QRCode;
 
 };
-var QRCode=R("index"),L=R("QRErrorCorrectLevel");window.pbdQr=function(text){var q=new QRCode(-1,L.M);q.addData(text);q.make();var n=q.getModuleCount(),rows=[];for(var r=0;r<n;r++){var row=[];for(var c=0;c<n;c++)row.push(q.isDark(r,c));rows.push(row);}return rows;};})();
+var QRCode=R("index"),L=R("QRErrorCorrectLevel");window.pbdQr=function(text,lv){var q=new QRCode(-1,lv==="L"?L.L:L.M);q.addData(text);q.make();var n=q.getModuleCount(),rows=[];for(var r=0;r<n;r++){var row=[];for(var c=0;c<n;c++)row.push(q.isDark(r,c));rows.push(row);}return rows;};})();

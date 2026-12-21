@@ -193,14 +193,19 @@ async function api1(action, payload) {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }
     }), new Promise((_, rej) => setTimeout(() => { const e = new Error('timeout'); e.name = 'AbortError'; rej(e); }, 46000))]);   // WebView เก่ายกเลิก fetch ไม่ได้
     const j = await res.json();
+    S.netOkAt = Date.now();   // ติดต่อเซิร์ฟเวอร์ได้ (ใช้ดูว่าตอนพิมพ์ออนไลน์อยู่ไหม)
     if (!j.ok) { const e = new Error(j.error || 'เกิดข้อผิดพลาด'); e.auth = j.auth; e.reg = j.reg; e.pending = j.pending; throw e; }
     return j;
   } catch (e) {
-    if (e.name === 'AbortError') throw new Error('เซิร์ฟเวอร์ตอบช้า ลองใหม่อีกครั้ง');
-    if (e instanceof TypeError) { const n = new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ (ตรวจเน็ตแล้วกดลองใหม่)'); n.net = true; throw n; }
+    if (e.name === 'AbortError') { S.netFailAt = Date.now(); const n = new Error('เซิร์ฟเวอร์ตอบช้า ลองใหม่อีกครั้ง'); n.slow = true; throw n; }
+    if (e instanceof TypeError) { S.netFailAt = Date.now(); const n = new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ (ตรวจเน็ตแล้วกดลองใหม่)'); n.net = true; throw n; }
     throw e;
   } finally { clearTimeout(t); }
 }
+
+/** ไม่มีเน็ตตอนนี้: เครื่องบอกว่าออฟไลน์ หรือครั้งล่าสุดที่ติดต่อเซิร์ฟเวอร์ (ใน 10 นาที) ไม่สำเร็จ
+ *  ใช้ตัดสินว่าบิลที่พิมพ์ต้องขึ้น "ขาย Offline" (นับจำนวนใบที่พิมพ์รวมทุกเครื่องไม่ได้) */
+const isOffline = () => !navigator.onLine || ((S.netFailAt || 0) > (S.netOkAt || 0) && Date.now() - S.netFailAt < 10 * 60000);
 
 function applyData(j, t0) {
   const prev = S.data || {};
@@ -1614,7 +1619,7 @@ function createBill(p) {
   S.cart = []; saveCart(); setCartCust('');
   render();
   showReceipt(bill, true);
-  if (S.prn.auto && S.prn.mode !== 'none') printBill(bill);
+  if (S.prn.auto && S.prn.mode !== 'none') printBill(bill, true);
   if (p.riskReq) api('reqUse', { id: p.riskReq, billId: bill.id }).then(() => loadReqs()).catch(() => {});
   syncNow();
 }
@@ -1684,10 +1689,11 @@ function receiptBtns(bill, fresh) {
   const today = ymd(bill.createdAt) === ymd(Date.now());
   let h = '';
   const done = printsDone(bill);
+  const qrb = '<button class="btn block" id="qrs" style="flex-basis:100%;margin-top:6px">ส่งบิลผ่าน QR · ไม่ต้องใช้เน็ต</button>';
   if (!bill.void && done < 2) {
-    h += `<button class="btn pri sp" id="pr">พิมพ์ใบที่ ${done + 1} · ${prnLabel(done + 1)}</button><button class="btn sp" id="sh">แชร์รูป</button>`;
+    h += `<button class="btn pri sp" id="pr">พิมพ์ใบที่ ${done + 1} · ${prnLabel(done + 1)}</button><button class="btn sp" id="sh">แชร์รูป</button>${qrb}`;
   } else if (fresh || (today && canReprintDirect())) {
-    h += `<button class="btn pri sp" id="pr">พิมพ์ซ้ำ (สำเนา)</button><button class="btn sp" id="sh">แชร์รูป</button>`;
+    h += `<button class="btn pri sp" id="pr">พิมพ์ซ้ำ (สำเนา)</button><button class="btn sp" id="sh">แชร์รูป</button>${qrb}`;
   } else if (!today) {
     h += '<div class="mut small sp">พิมพ์ซ้ำได้เฉพาะวันที่ขาย</div>';
   } else if (!bill.void) {
@@ -1723,8 +1729,12 @@ function bindReceiptBtns(el, bill, fresh) {
   const on = (id, fn) => { const b = $(id, el); if (b) b.onclick = fn; };
   on('#pr', async () => {
     if (!fresh && printsDone(bill) >= 2 && ymd(bill.createdAt) !== ymd(Date.now())) return toast('พิมพ์ซ้ำได้เฉพาะวันที่ขาย', true);
-    await printBill(bill);
+    await printBill(bill, fresh);
     redraw();
+  });
+  on('#qrs', () => {
+    if (!fresh && printsDone(bill) >= 2 && ymd(bill.createdAt) !== ymd(Date.now())) return toast('พิมพ์ซ้ำได้เฉพาะวันที่ขาย', true);
+    openQrSend(bill, fresh);
   });
   on('#sh', async () => { await shareCanvas(await receiptCanvas(copy), `receipt-${bill.id}.png`); plogAdd(bill, { printNo: 0, kind: 'share', mode: 'share' }); });
   on('#vd', () => voidBill(bill.id));
@@ -2390,6 +2400,7 @@ const ICON = {
   printq: '<path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><circle cx="18" cy="12" r="1"/>',
   loan: '<path d="M7 7h11l-3-3M17 17H6l3 3"/>',
   stock: '<path d="M21 8l-9-5-9 5 9 5 9-5z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/>',
+  qrin: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>',
   sell: '<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2 3h3l2.6 12.2a2 2 0 0 0 2 1.6h8.2a2 2 0 0 0 2-1.5L22 7H6.2"/>'
 };
 const svg = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
@@ -2411,12 +2422,14 @@ function renderSide() {
     ${it('approve', 'คำขออนุมัติ', reqInboxCount() ? `<span class="r pend">${reqInboxCount()}</span>` : '')}
     ${canStock() ? `<div class="sect">สต็อกทีม</div>${it('loan', 'ยืม - คืน สินค้า', loanInboxCount() ? `<span class="r pend">${loanInboxCount()}</span>` : '')}${it('stock', 'สินค้าคงเหลือ')}` : ''}
     <div class="sect">ระบบ</div>
+    ${canQrRecv() ? `<button class="si" id="sideQr">${svg('qrin')}<span>รับบิลจาก QR</span></button>` : ''}
     ${S.prn.recv || S.pq.length ? it('printq', 'คิวงานพิมพ์', pqWait().length ? `<span class="r pend">${pqWait().length}</span>` : '') : ''}
     ${it('settings', 'ตั้งค่า')}
     <div class="grow"></div>
     <button class="logout" id="sideOut"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>ออกจากระบบ</button>
     <div class="ver">PBD POS ${esc(CFG.APP_VERSION || '')}</div>`;
   $$('[data-sv]', side).forEach((b) => { b.onclick = () => go(b.dataset.sv); });
+  const sq = $('#sideQr', side); if (sq) sq.onclick = () => { closeSide(); openQrReceive(); };
   $('#sideCol', side).onclick = () => { if (S.view !== 'sell') go('sell'); else closeSide(); openCollect(); };
   $('#sideOut', side).onclick = () => {
     if (!pendingBills().length && !confirm('ออกจากระบบ?')) return;
@@ -3020,9 +3033,12 @@ function receiptOps(b, stIn) {
   ops.push(...multiline(st.header, { scale: 0.85 }));
   if (b.printNo === 1 || b.printNo === 2) ops.push({ t: 'text', s: '*** ' + prnLabel(b.printNo) + ' ***', align: 'center', bold: true, scale: 0.95 });
   else if (b.copy) ops.push({ t: 'text', s: '*** สำเนาใบพิมพ์ซ้ำ (' + dt(Date.now()) + ') ***', align: 'center', bold: true, scale: 0.85 });
-  // ชื่อเครื่องที่พิมพ์ อยู่ติดข้อความพิมพ์ซ้ำ/หัวใบ (ส่วนหัวบิล) กันตัดท้ายบิลทิ้ง
-  const pu = user() || {};
-  ops.push({ t: 'text', s: 'พิมพ์จากเครื่อง POS ของ ' + (pu.name || '-') + (S.loc ? ' · ทีม ' + S.loc : '') + ' · ' + dt(Date.now()), align: 'center', scale: 0.75 });
+  // พิมพ์ตอนไม่มีเน็ต: นับใบที่พิมพ์รวมทุกเครื่องไม่ได้ · บิลที่ส่งมาพิมพ์ด้วย QR
+  if (b.offline) ops.push({ t: 'text', s: '*** ขาย Offline ***', align: 'center', bold: true, scale: 0.95 });
+  if (b.viaQr) ops.push({ t: 'text', s: '*** ส่งบิลผ่าน QR ***', align: 'center', bold: true, scale: 0.95 });
+  // ชื่อเครื่องที่พิมพ์ อยู่ติดข้อความพิมพ์ซ้ำ/หัวใบ (ส่วนหัวบิล) กันตัดท้ายบิลทิ้ง · บิลจาก QR ใช้ชื่อเครื่องที่ส่ง (แบบเดียวกับส่งไปพิมพ์เครื่องอื่น)
+  const pu = b.printBy ? { name: b.printBy } : (user() || {}), pl = b.printBy ? (b.printByLoc || '') : S.loc;
+  ops.push({ t: 'text', s: 'พิมพ์จากเครื่อง POS ของ ' + (pu.name || '-') + (pl ? ' · ทีม ' + pl : '') + ' · ' + dt(Date.now()), align: 'center', scale: 0.75 });
   ops.push(
     { t: 'hr' },
     { t: 'row', l: 'เลขที่', r: b.id, scale: 0.85 },
@@ -3306,7 +3322,7 @@ async function shareCanvas(cv, name) {
 let printing = false;
 async function printOps(ops, local, opts = {}) {
   if (printing) return false;
-  if (S.prn.mode === 'relay' && !local) return relaySend(ops, opts.meta);
+  if (S.prn.mode === 'relay' && !local) return relaySend(ops, opts.meta, opts.onNetFail);
   printing = true;
   try {
     // Bluetooth: เชื่อมต่อก่อนวาดใบเสร็จ เพื่อให้ยังอยู่ใน "การแตะ" ของผู้ใช้ (Chrome จะยอมเปิดหน้าเลือกเครื่องพิมพ์)
@@ -3360,15 +3376,19 @@ async function syncPrintCount(id) {
   } catch (e) { return false; }
 }
 const prnLabel = (n) => n === 1 ? 'สำหรับลูกค้า' : n === 2 ? 'สำหรับเจ้าหน้าที่' : 'สำเนาพิมพ์ซ้ำ';
-const printBill = async (b) => {
+const printBill = async (b, fresh) => {
+  const relay = S.prn.mode === 'relay';
+  // ส่งไปพิมพ์เครื่องอื่นต้องใช้เน็ต: ไม่มีเน็ต → เสนอส่งบิลผ่าน QR แทน (เดิมแจ้งเตือนแล้วไม่ได้พิมพ์)
+  if (relay && isOffline()) { offerQr(b, fresh, 'ไม่มีอินเทอร์เน็ต ส่งไปพิมพ์เครื่องอื่นไม่ได้'); return false; }
   await syncPrintCount(b.id);
   const n = (prnCnt()[b.id] || 0) + 1;
-  const logId = randomId(10), relay = S.prn.mode === 'relay';
+  const logId = randomId(10), offline = isOffline();
   const meta = { billId: b.id, printNo: n, logId, device: S.device, title: 'บิล ' + b.id + ' · ใบที่ ' + n, billDevice: b.device || '', billSeller: b.sellerId || '', billSellerName: b.sellerName || '', loc: b.loc || '' };
-  const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3 })), false, { meta });
+  const onNetFail = () => offerQr(b, fresh, 'เน็ตไม่พอส่งไปพิมพ์เครื่องอื่น');
+  const ok = await printOps(receiptOps(Object.assign({}, b, { printNo: n, copy: n >= 3, offline })), false, { meta, onNetFail });
   if (ok) {   // นับเฉพาะใบที่ส่งพิมพ์สำเร็จ · แจ้งเซิร์ฟเวอร์ให้นับรวมทุกเครื่อง
     setPrnCnt(b.id, n);
-    plogAdd(b, { id: logId, printNo: n, kind: relay ? 'relay-send' : 'print' });
+    plogAdd(b, { id: logId, printNo: n, kind: relay ? 'relay-send' : 'print', note: offline ? 'ขาย Offline' : '' });
     const lb = S.bills.find((x) => x.id === b.id);
     if (navigator.onLine && !(lb && !lb.synced)) api('printMark', { billId: b.id, n }).catch(() => {});
   }
@@ -3395,8 +3415,9 @@ function plogAdd(b, o) {
     const e = {
       id: o.id || randomId(10), billId: b.id, printNo: o.printNo || 0, kind: o.kind || 'print', at: Date.now(),
       device: S.device, model: deviceModel(), app: NATIVE ? 'APK' : (/Line\//.test(navigator.userAgent) ? 'LINE' : 'เว็บ'), via: sessVia(),
-      userId: u.id || '', userName: u.name || '', loc: S.loc || '', mode, printer: prnTargetName(mode),
-      target: mode === 'relay' ? (S.prn.target || '') : '',
+      userId: u.id || '', userName: u.name || '', loc: S.loc || '', mode,
+      printer: (o.printer || prnTargetName(mode)) + (o.note ? ' · ' + o.note : ''),   // ป้าย ขาย Offline / ผ่าน QR เก็บต่อท้ายชื่อเครื่องพิมพ์ (ไม่ต้องแก้ชีต)
+      target: o.target != null ? o.target : mode === 'relay' ? (S.prn.target || '') : '',
       billDevice: b.device || '', billSeller: b.sellerId || '', billSellerName: b.sellerName || '', billLoc: b.loc || '',
       relayFrom: o.relayFrom || '', relayDevice: o.relayDevice || '', relayLog: o.relayLog || '', again: o.again ? 1 : 0
     };
@@ -3504,16 +3525,19 @@ function unpackOps(ops) {
   const st = shopSt(S.loc);
   return (ops || []).map((o) => (o.t === 'img' && o.ref ? Object.assign({}, o, { src: st[o.ref] || '' }) : o)).filter((o) => o.t !== 'img' || o.src);
 }
-async function relaySend(ops, meta) {
+async function relaySend(ops, meta, onNetFail) {
   const p = S.prn;
   if (!p.target) { toast('ยังไม่ได้เลือกเครื่องรับงานพิมพ์ — ไปที่ ตั้งค่า › เครื่องพิมพ์', true); return; }
-  if (!navigator.onLine) { toast('ต้องต่ออินเทอร์เน็ตเพื่อส่งไปพิมพ์', true); return; }
+  if (!navigator.onLine) { if (onNetFail) onNetFail(); else toast('ต้องต่ออินเทอร์เน็ตเพื่อส่งไปพิมพ์', true); return; }
   try {
     toast('กำลังส่งไปพิมพ์…');
     const r = await api('printSend', { target: p.target, loc: S.loc || '', ops: packOps(ops), title: meta && meta.title || '', meta: meta || null });
     toast('ส่งไปพิมพ์ที่ ' + (r.name || p.targetName || 'เครื่องรับ') + ' แล้ว');
     return true;
-  } catch (e) { toast('ส่งไปพิมพ์ไม่ได้: ' + e.message, true); return false; }
+  } catch (e) {
+    if ((e.net || e.slow) && onNetFail) { onNetFail(); return false; }   // เน็ตหลุด/ช้า → เสนอส่งบิลผ่าน QR
+    toast('ส่งไปพิมพ์ไม่ได้: ' + e.message, true); return false;
+  }
 }
 const RECV = { timer: 0, busy: false, skip: {}, auto: false, retry: 0 };
 const recvName = () => S.prn.recvName || `${deviceModel()} · ${S.loc ? locName(S.loc) : ''}`;
@@ -3550,7 +3574,8 @@ async function pqPrint(id, auto) {
     j.status = 'done'; j.doneAt = Date.now(); j.n = (j.n || 0) + 1; pqSave();
     const m = j.meta;
     if (m && m.billId) plogAdd({ id: m.billId, device: m.billDevice, sellerId: m.billSeller, sellerName: m.billSellerName, loc: m.loc },
-      { printNo: m.printNo || 0, kind: 'relay-print', relayFrom: j.from, relayDevice: m.device || '', relayLog: m.logId || '', again: j.n > 1 });
+      { printNo: m.printNo || 0, kind: 'relay-print', relayFrom: j.from, relayDevice: m.device || '', relayLog: m.logId || '', again: j.n > 1,
+        note: [m.qr ? 'รับผ่าน QR' : '', m.offline || isOffline() ? 'ขาย Offline' : ''].filter(Boolean).join(' · ') });
   }
   pqRefresh();
   return ok !== false;
@@ -3608,6 +3633,7 @@ function renderPrintQ(v) {
     <div class="row" style="margin-bottom:8px"><h3 class="sp" style="font-size:17px">คิวงานพิมพ์</h3>
       <span class="small" style="color:${S.prn.recv ? 'var(--ok)' : 'var(--mut)'}">${S.prn.recv ? '● รับงานอยู่' + (canAutoPrint() ? ' · พิมพ์อัตโนมัติ' : '') : 'ปิดรับงาน'}</span></div>
     ${S.prn.recv && !canAutoPrint() ? '<div class="banner"><span class="sp">ยังพิมพ์อัตโนมัติไม่ได้ — ต้องแตะพิมพ์ทีละงาน · เปิด "พิมพ์อัตโนมัติไม่ต้องแตะ" ที่ ตั้งค่า › เครื่องพิมพ์ใบเสร็จ</span></div>' : ''}
+    ${canQrRecv() ? '<button class="btn block" id="pqQr" style="margin-bottom:10px">รับบิลจาก QR (ไม่ต้องใช้เน็ต)</button>' : ''}
     <div class="chips">${chip('all', 'ทั้งหมด', all.length)}${chip('wait', 'รอพิมพ์', nw)}${chip('done', 'พิมพ์แล้ว', all.length - nw)}</div>
     ${nw > 1 && canAutoPrint() ? `<button class="btn pri block" id="pqAll" style="margin-bottom:10px">พิมพ์ที่รอทั้งหมด (${nw})</button>` : ''}
     <div class="card list">${list.length ? list.map((j) => `
@@ -3624,6 +3650,7 @@ function renderPrintQ(v) {
     ${all.length - nw ? '<button class="btn block" id="pqClr" style="margin-top:10px">ล้างงานที่พิมพ์แล้ว</button>' : ''}
     ${S.prn.recv ? '' : '<div class="mut small" style="margin-top:10px">เปิดรับงานได้ที่ ตั้งค่า › เครื่องพิมพ์ใบเสร็จ › รับงานพิมพ์จากเครื่องอื่น</div>'}`;
   $$('[data-pf]', v).forEach((b) => { b.onclick = () => { S.pqf = b.dataset.pf; render(); }; });
+  const pqq = $('#pqQr', v); if (pqq) pqq.onclick = openQrReceive;
   $$('[data-pp]', v).forEach((b) => { b.onclick = () => { b.disabled = true; pqPrint(b.dataset.pp); }; });
   const pa = $('#pqAll', v);
   if (pa) pa.onclick = async () => { pa.disabled = true; for (const j of pqWait()) { if (!(await pqPrint(j.id))) break; } };
@@ -3639,6 +3666,221 @@ function renderPrintQ(v) {
     if (!confirm('ยกเลิกงานที่รอพิมพ์ทั้งหมด ' + nw + ' งาน?')) return;
     pqForget(pqWait().map((j) => j.id)); S.pq = S.pq.filter((j) => j.status === 'done'); pqSave(); renderBadge(); render(); toast('ยกเลิกงานที่รอพิมพ์แล้ว');
   };
+}
+
+/* ---------- ส่งบิลผ่าน QR (ไม่ต้องใช้เน็ตทั้งสองเครื่อง) ----------
+ * มือถือคนขาย: หน้าบิล › "ส่งบิลผ่าน QR" → จอแสดง QR ของบิล (บิลยาวแบ่งเป็นหลาย QR สลับให้เอง)
+ * เครื่อง SUNMI: เมนู "รับบิลจาก QR" → สแกนจากจอมือถือ → พิมพ์ด้วยเครื่องพิมพ์ของเครื่องนี้
+ * บิลที่พิมพ์ขึ้น "*** ส่งบิลผ่าน QR ***" (และ "*** ขาย Offline ***" ถ้าเครื่องใดไม่มีเน็ต)
+ * ประวัติการพิมพ์ทั้งฝั่งส่งและฝั่งพิมพ์เก็บในเครื่องก่อน แล้วส่งเข้า POS_PrintLog เมื่อมีเน็ต
+ * รูปแบบ QR (ระดับแก้ผิด L ส่วนละไม่เกิน 650 ตัวอักษร): PBDB1:<รหัสงาน>:<ส่วนที่>:<จำนวนส่วน>:<ข้อมูล> · ข้อมูล = JSON ที่แปลงอักษรไทยเป็น ASCII 1 ตัวต่อ 1 ตัว (QR เล็กลง ~3 เท่า) */
+const QRB = { PRE: 'PBDB1', PART: 650, H5: 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js' };
+/** อักษรไทย U+0E01–U+0E5B ↔ ASCII 0x21–0x7B · "~" สลับโหมดไทย/อังกฤษ · ช่องว่างใช้ได้ทั้งสองโหมด */
+function thEnc(s) {
+  let out = '', th = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i], c = s.charCodeAt(i);
+    if (c >= 0x0E01 && c <= 0x0E5B) { if (!th) { out += '~'; th = true; } out += String.fromCharCode(0x21 + c - 0x0E01); continue; }
+    if (ch === ' ') { out += ' '; continue; }
+    if (th) { out += '~'; th = false; }
+    if (ch === '~' || c > 0x7E || c < 0x20) out += '\\u' + c.toString(16).padStart(4, '0');   // อยู่ในสตริง JSON เท่านั้น
+    else out += ch;
+  }
+  return out;
+}
+function thDec(s) {
+  let out = '', th = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '~') { th = !th; continue; }
+    if (th && ch !== ' ') out += String.fromCharCode(0x0E01 + s.charCodeAt(i) - 0x21);
+    else out += ch;
+  }
+  return out;
+}
+/** บิล → ข้อมูลย่อ (array) เฉพาะช่องที่ใบเสร็จใช้ */
+function billToQr(b) {
+  const pl = (p) => (p && p.kind ? [p.kind, p.name || '', p.inst || 0, p.n || 0, p.total || 0] : 0);
+  return [b.id, b.loc || '', b.createdAt || 0, b.sellerId || '', b.sellerName || '', b.device || '', b.type || 'SALE',
+    b.cust ? [b.cust.name || '', b.cust.phone || '', b.cust.addr || ''] : 0, b.customer || '',
+    (b.lines || []).map((l) => [l.name || '', l.qty || 0, l.price || 0, l.due == null ? null : l.due, l.stage || '', pl(l.plan), l.refBill || '', l.comment || '']),
+    b.subtotal || 0, b.discount || 0, b.total || 0, b.balance || 0, b.method || '', b.cash || 0, b.change || 0, b.note || '', b.payRef || '', b.void ? 1 : 0];
+}
+function billFromQr(a) {
+  const pl = (p) => (p ? { kind: p[0], name: p[1], inst: p[2], n: p[3], total: p[4] } : null);
+  return {
+    id: a[0], loc: a[1], createdAt: a[2], sellerId: a[3], sellerName: a[4], device: a[5], type: a[6],
+    cust: a[7] ? { name: a[7][0], phone: a[7][1], addr: a[7][2] } : null, customer: a[8],
+    lines: (a[9] || []).map((l) => ({ name: l[0], qty: l[1], price: l[2], due: l[3], stage: l[4], plan: pl(l[5]), refBill: l[6], comment: l[7] })),
+    subtotal: a[10], discount: a[11], total: a[12], balance: a[13], method: a[14], cash: a[15], change: a[16], note: a[17], payRef: a[18], void: !!a[19]
+  };
+}
+/** f = { logId, printNo, copy, offline } → ข้อความ QR (1 ส่วนขึ้นไป) */
+function qrBillParts(b, f) {
+  const u = user() || {};
+  const data = thEnc(JSON.stringify([1, f.printNo || 0, f.copy ? 1 : 0, f.offline ? 1 : 0, u.name || '', S.loc || '', S.device, u.id || '', Date.now(), billToQr(b)]));
+  const n = Math.max(1, Math.ceil(data.length / QRB.PART)), size = Math.ceil(data.length / n);
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(`${QRB.PRE}:${f.logId}:${i + 1}:${n}:${data.slice(i * size, (i + 1) * size)}`);
+  return out;
+}
+/** รวมส่วนที่สแกนได้ → { logId, printNo, copy, offline, from, fromLoc, fromDevice, fromId, at, bill } */
+function qrJoin(logId, parts) {
+  const a = JSON.parse(thDec(parts.join('')));
+  return { logId, printNo: a[1], copy: !!a[2], offline: !!a[3], from: a[4], fromLoc: a[5], fromDevice: a[6], fromId: a[7], at: a[8], bill: billFromQr(a[9]) };
+}
+function drawQrBig(canvas, text) {
+  const m = window.pbdQr(text, 'L'), n = m.length, q = 4;   // แสดงบนจอ ไม่มีรอยเปื้อน: ใช้ระดับแก้ผิด L ได้ QR เล็กลง
+  const css = Math.min(window.innerWidth - 40, 400), dpr = window.devicePixelRatio || 1;
+  const s = Math.max(2, Math.floor(css * dpr / (n + q * 2)));
+  canvas.width = canvas.height = (n + q * 2) * s;
+  canvas.style.width = canvas.style.height = Math.round(canvas.width / dpr) + 'px';
+  const x = canvas.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, canvas.width, canvas.height); x.fillStyle = '#000';
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (m[r][c]) x.fillRect((c + q) * s, (r + q) * s, s, s);
+}
+
+/** เน็ตไม่พอส่งไปพิมพ์เครื่องอื่น → ถามว่าจะส่งบิลผ่าน QR แทนไหม */
+function offerQr(b, fresh, why) {
+  const el = sheet(`${head('ส่งไปพิมพ์ไม่ได้')}
+    <div class="banner" style="margin-bottom:10px">${esc(why)}</div>
+    <div class="mut small">ให้เครื่อง SUNMI สแกน QR จากจอนี้แทนได้ ไม่ต้องใช้เน็ตทั้งสองเครื่อง</div>
+    <button class="btn pri block" id="oqGo" style="margin-top:12px">ส่งบิลผ่าน QR</button>
+    <button class="btn block" id="oqNo" style="margin-top:8px">ไว้ทีหลัง</button>`);
+  $('#oqGo', el).onclick = () => openQrSend(b, fresh);
+  $('#oqNo', el).onclick = () => { closeSheet(); showReceipt(b, fresh); };
+}
+
+/** มือถือคนขาย: แสดง QR ของบิล · กด "พิมพ์ออกแล้ว" (หรือปิดหน้านี้) = นับเป็นพิมพ์ 1 ใบ · "ยกเลิก" = ไม่นับ */
+async function openQrSend(b, fresh) {
+  if (!isOffline()) await syncPrintCount(b.id);
+  const n = printsDone(b) + 1, offline = isOffline(), logId = randomId(10);
+  let parts;
+  try { parts = qrBillParts(b, { logId, printNo: n, copy: n >= 3, offline }); } catch (e) { return toast('สร้าง QR ไม่ได้: ' + e.message, true); }
+  let idx = 0, timer = 0, counted = false;
+  const finish = (print) => {
+    clearInterval(timer);
+    if (!print || counted) return;
+    counted = true;
+    setPrnCnt(b.id, n);
+    plogAdd(b, { id: logId, printNo: n, kind: 'relay-send', mode: 'relay', printer: 'ส่งผ่าน QR (ไม่ใช้เน็ต)', target: '', note: offline ? 'ขาย Offline' : '' });
+    const lb = S.bills.find((x) => x.id === b.id);
+    if (!isOffline() && !(lb && !lb.synced)) api('printMark', { billId: b.id, n }).catch(() => {});
+  };
+  const el = sheet(`${head('ส่งบิลผ่าน QR')}
+    <div class="row small" style="margin-bottom:6px"><span class="tag ${n >= 3 ? 'wait' : 'ok'}">ใบที่ ${n} · ${prnLabel(n)}</span>
+      ${offline ? '<span class="tag err">ขาย Offline</span>' : ''}<span class="mut sp" style="text-align:right">${esc(b.id)}</span></div>
+    <div style="text-align:center;background:#fff;border-radius:12px;padding:6px"><canvas id="qbCv" style="image-rendering:pixelated;max-width:100%"></canvas></div>
+    <div class="num" id="qbPart" style="text-align:center;margin-top:6px;${parts.length > 1 ? '' : 'display:none'}"></div>
+    <div class="mut small" style="margin-top:6px">ที่เครื่อง SUNMI เปิดเมนู <b>รับบิลจาก QR</b> แล้วเล็งกล้องมาที่จอนี้${parts.length > 1 ? ' · บิลนี้มี ' + parts.length + ' QR สลับให้เอง ถือค้างไว้จนเครื่องพิมพ์' : ''} · เพิ่มความสว่างจอจะสแกนง่ายขึ้น</div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn" id="qbNo" style="flex:none">ยกเลิก · ยังไม่ได้พิมพ์</button>
+      <button class="btn pri" id="qbOk" style="flex:1">พิมพ์ออกแล้ว</button></div>`, { onClose: () => finish(true) });
+  const cv = $('#qbCv', el);
+  const show = () => {
+    drawQrBig(cv, parts[idx]);
+    const pp = $('#qbPart', el); if (pp) pp.textContent = `QR ${idx + 1} / ${parts.length}`;
+  };
+  show();
+  if (parts.length > 1) {
+    timer = setInterval(() => { if (!document.body.contains(cv)) return clearInterval(timer); idx = (idx + 1) % parts.length; show(); }, 1600);
+    cv.onclick = () => { idx = (idx + 1) % parts.length; show(); };
+  }
+  $('#qbNo', el).onclick = () => { finish(false); sheetOnClose = null; closeSheet(); showReceipt(b, fresh); };
+  $('#qbOk', el).onclick = () => { finish(true); sheetOnClose = null; closeSheet(); toast('บันทึกการพิมพ์ใบที่ ' + n + ' แล้ว'); showReceipt(b, fresh); };
+}
+
+/* ----- เครื่อง SUNMI: รับบิลจาก QR ----- */
+const canQrRecv = () => !!NATIVE || !!S.prn.recv || ['app', 'ble', 'sys'].indexOf(S.prn.mode) >= 0;
+/** เตรียมไลบรารีสแกน QR ไว้ในเครื่องตอนมีเน็ต (ออกไปขายที่ไม่มีสัญญาณก็ยังสแกนได้) */
+function warmQrLib() {
+  if (!canQrRecv() || !navigator.onLine || 'BarcodeDetector' in window) return;
+  try { fetch(QRB.H5, { mode: 'no-cors' }).catch(() => {}); } catch (x) {}
+}
+const QRR = { got: null, warnAt: 0 };
+/** ข้อความที่สแกนได้ 1 ครั้ง → คืน { done, msg } · ครบทุกส่วนแล้ว done = ข้อมูลบิล */
+function qrReceiveText(text) {
+  const m = /^PBDB1:([0-9A-Z]{4,20}):(\d+):(\d+):([\s\S]*)$/.exec(String(text || ''));
+  if (!m) return { msg: 'QR นี้ไม่ใช่บิลจาก PBD POS' };
+  const k = m[1], i = +m[2], n = +m[3];
+  if (!n || i < 1 || i > n || n > 40) return { msg: 'QR ไม่ถูกต้อง' };
+  if (!QRR.got || QRR.got.k !== k) QRR.got = { k, n, p: {} };
+  QRR.got.p[i] = m[4];
+  const have = Object.keys(QRR.got.p).length;
+  if (have < n) return { msg: `ได้แล้ว ${have} / ${n} QR · ถือค้างไว้` };
+  const parts = []; for (let j = 1; j <= n; j++) parts.push(QRR.got.p[j]);
+  QRR.got = null;
+  try { return { done: qrJoin(k, parts) }; } catch (e) { return { msg: 'อ่านบิลจาก QR ไม่ได้ ลองสแกนใหม่' }; }
+}
+/** พิมพ์บิลที่รับจาก QR: เข้าคิวงานพิมพ์ (ดู/พิมพ์ซ้ำได้) แล้วพิมพ์ทันที · บันทึกประวัติการพิมพ์ */
+async function printQrJob(r) {
+  const b = r.bill, offline = r.offline || isOffline();
+  const ops = receiptOps(Object.assign({}, b, { printNo: r.printNo, copy: r.copy || r.printNo >= 3, offline, viaQr: 1, printBy: r.from, printByLoc: r.fromLoc }));
+  const id = 'QR-' + r.logId;
+  const meta = { billId: b.id, printNo: r.printNo, logId: r.logId, device: r.fromDevice, billDevice: b.device, billSeller: b.sellerId, billSellerName: b.sellerName, loc: b.loc, qr: 1, offline: offline ? 1 : 0 };
+  const isNew = pqAdd({ id, from: (r.from || '-') + ' (QR)', title: 'บิล ' + b.id + ' · ใบที่ ' + r.printNo + ' · ผ่าน QR', at: r.at, ops: packOps(ops), meta });
+  if (!isNew) {
+    const j = S.pq.find((x) => x.id === id);
+    if (!j) return toast('งานนี้ถูกยกเลิกไปแล้ว', true);
+    if (j.status === 'done' && !confirm('QR นี้พิมพ์ไปแล้ว (บิล ' + b.id + ') พิมพ์อีกครั้ง?')) return;
+  }
+  const ok = await pqPrint(id);
+  const el = sheet(`${head(ok ? 'พิมพ์บิลจาก QR แล้ว' : 'ยังพิมพ์ไม่ออก')}
+    <div class="mut small">บิล ${esc(b.id)} · ใบที่ ${r.printNo} · จาก ${esc(r.from || '-')}${offline ? ' · ขาย Offline' : ''}</div>
+    ${ok ? '' : '<div class="banner" style="margin-top:8px">งานอยู่ในคิวงานพิมพ์ (รอพิมพ์) กดพิมพ์ใหม่ได้ที่เมนูคิวงานพิมพ์</div>'}
+    <button class="btn pri block" id="qrNext" style="margin-top:12px">สแกนบิลถัดไป</button>
+    <button class="btn block" data-close style="margin-top:8px">ปิด</button>`);
+  $('#qrNext', el).onclick = openQrReceive;
+}
+async function openQrReceive() {
+  QRR.got = null;
+  SCAN.done = false;
+  sheet(`${head('รับบิลจาก QR')}<div id="scanArea"><div class="mut">กำลังเปิดกล้อง…</div></div>
+    <div class="num" id="qrMsg" style="text-align:center;margin-top:8px">เล็งกล้องที่ QR บนจอมือถือคนขาย</div>
+    <div class="mut small" style="margin-top:6px">ไม่ต้องใช้เน็ต · พิมพ์ด้วยเครื่องพิมพ์ของเครื่องนี้ทันทีที่อ่านครบ</div>`, { onClose: stopScan });
+  const msgEl = () => $('#qrMsg');
+  const onText = (text) => {
+    if (SCAN.done) return;
+    const r = qrReceiveText(text);
+    if (r.done) {
+      SCAN.done = true;
+      try { if (navigator.vibrate) navigator.vibrate(150); } catch (x) {}
+      closeSheet();
+      printQrJob(r.done);
+      return;
+    }
+    if (r.msg && msgEl() && (r.msg !== msgEl().textContent || Date.now() - QRR.warnAt > 1500)) { QRR.warnAt = Date.now(); msgEl().textContent = r.msg; }
+  };
+  const area = $('#scanArea');
+  if ('BarcodeDetector' in window) {
+    try {
+      const det = new BarcodeDetector({ formats: ['qr_code'] });
+      area.innerHTML = '<div class="scanbox"><video playsinline muted></video></div>';
+      const vid = $('video', area);
+      SCAN.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      vid.srcObject = SCAN.stream;
+      await vid.play();
+      SCAN.on = true;
+      const loop = async () => {
+        if (!SCAN.on || SCAN.done) return;
+        try { const r = await det.detect(vid); r.forEach((x) => onText(x.rawValue)); } catch (x) {}
+        setTimeout(loop, 150);
+      };
+      loop();
+      return;
+    } catch (e) { stopScan(); }
+  }
+  try {
+    await loadScript(QRB.H5);
+    if (!$('#scanArea')) return;
+    area.innerHTML = '<div id="scan2"></div>';
+    const fmt = window.Html5QrcodeSupportedFormats;
+    SCAN.h5 = new Html5Qrcode('scan2', fmt ? { formatsToSupport: [fmt.QR_CODE], verbose: false } : false);
+    await SCAN.h5.start({ facingMode: 'environment' }, {
+      fps: 10, qrbox: (w, h) => { const s = Math.max(160, Math.floor(Math.min(w, h) * 0.85)); return { width: s, height: s }; }
+    }, onText, () => {});
+  } catch (e) {
+    if ($('#scanArea')) area.innerHTML = `<div class="banner">เปิดกล้องไม่ได้: ${esc(e.message || e)}${navigator.onLine ? '' : ' · ถ้าเพิ่งติดตั้ง ต้องเปิดเมนูนี้ตอนมีเน็ตครั้งแรก 1 ครั้ง'}</div>`;
+  }
 }
 
 /* ---------- boot ---------- */
@@ -3671,6 +3913,7 @@ function boot() {
     refreshData();
     checkPair();
     recvLoop();
+    setTimeout(warmQrLib, 8000);
     if (/Line\//i.test(navigator.userAgent)) fillPicture();
   } else {
     showLogin();
@@ -3679,7 +3922,8 @@ function boot() {
 }
 
 // สำหรับทดสอบ
-window.__pbdpos = { canvasToEscPos, wrapText, drawDoc, receiptOps, testOps };
+window.__pbdpos = { canvasToEscPos, wrapText, drawDoc, receiptOps, testOps, thEnc, thDec, qrBillParts, qrJoin, billFromQr, isOffline, plogAdd, printBill, openQrSend, qrReceiveText,
+  feedQr: async (t) => { const r = qrReceiveText(t); return r.done ? printQrJob(r.done) : r; } };
 
 boot();
 })();
