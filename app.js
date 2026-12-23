@@ -1249,12 +1249,36 @@ const PROVINCES = ['กรุงเทพมหานคร', 'กระบี�
   'สุโขทัย', 'สุพรรณบุรี', 'สุราษฎร์ธานี', 'สุรินทร์', 'หนองคาย', 'หนองบัวลำภู', 'อ่างทอง', 'อำนาจเจริญ', 'อุดรธานี', 'อุตรดิตถ์',
   'อุทัยธานี', 'อุบลราชธานี'];
 const CUST_FIELDS = [
-  ['idCard', 'รหัสลูกค้า / เลขบัตรประชาชน 13 หลัก *', 'text', 13], ['name', 'ชื่อลูกค้า *', 'text', 120],
+  ['idCard', 'เลขบัตรประชาชน 13 หลัก *', 'text', 13], ['name', 'ชื่อลูกค้า *', 'text', 120],
   ['email', 'อีเมล', 'email', 120], ['phone', 'โทรศัพท์', 'tel', 20],
   ['address', 'ที่อยู่', 'text', 300], ['district', 'เขต/อำเภอ', 'text', 80], ['province', 'จังหวัด', 'text', 80],
   ['zip', 'รหัสไปรษณีย์', 'text', 5], ['country', 'ประเทศ', 'text', 60], ['code', 'รหัสลูกค้า', 'text', 60],
   ['note', 'หมายเหตุ', 'text', 300]
 ];
+/* ประเภทเอกสารของลูกค้า: บัตรประชาชนไทย / บัตรสีชมพู (บัตรประจำตัวคนซึ่งไม่มีสัญชาติไทย) / พาสปอร์ต */
+const ID_TYPES = {
+  TH: { name: 'บัตรประจำตัวประชาชน', short: 'บัตร', label: 'เลขบัตรประชาชน 13 หลัก *', max: 13 },
+  PINK: { name: 'บัตรสีชมพู (คนซึ่งไม่มีสัญชาติไทย)', short: 'บัตรชมพู', label: 'เลขบัตรสีชมพู 13 หลัก *', max: 13 },
+  PP: { name: 'พาสปอร์ต', short: 'พาสปอร์ต', label: 'เลขพาสปอร์ต *', max: 20 }
+};
+/** ประเภทเอกสาร: ใช้ที่เลือกไว้ ถ้าไม่มี (เช่น ข้อมูลที่โหลดจากเซิร์ฟเวอร์) ดูจากรูปแบบเลข
+ *  13 หลักขึ้นต้น 0 / 6 / 7 = บัตรสีชมพู · 13 หลักอื่น = บัตรประชาชน · มีตัวอักษรหรือไม่ใช่ 13 หลัก = พาสปอร์ต */
+function idTypeOf(c) {
+  if (c && ID_TYPES[c.idType]) return c.idType;
+  const id = String((c && c.idCard) || '').trim();
+  if (!id) return 'TH';
+  if (/^\d{13}$/.test(id)) return /^[067]/.test(id) ? 'PINK' : 'TH';
+  return 'PP';
+}
+const idNorm = (type, v) => type === 'PP' ? String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20) : String(v || '').replace(/\D/g, '').slice(0, 13);
+/** เลขเอกสารใช้ได้ไหม (บัตรชมพูที่เลขตรวจสอบไม่ตรงถือว่าใช้ได้ — ผู้ใช้ยืนยันตอนบันทึกแล้ว) */
+function idDocOk(type, id) {
+  id = String(id || '');
+  if (type === 'PP') return /^[A-Z0-9]{5,20}$/.test(id);
+  if (type === 'PINK') return /^\d{13}$/.test(id);
+  return idCardOk(id);
+}
+const idDocLabel = (c) => (c && c.idCard ? ID_TYPES[idTypeOf(c)].short + ' ' + c.idCard : '');
 const myCustomers = () => S.customers.filter((c) => mine(c.loc));
 const custById = (id) => S.customers.find((c) => c.id === id) || null;
 const custLabel = (c) => (c ? c.name + (c.phone ? ' · ' + c.phone : '') : '');
@@ -1308,31 +1332,51 @@ function openCustomerForm(c, onSaved, prefill) {
   const el = sheet(`${head(isNew ? 'สร้างลูกค้า' : 'แก้ไขลูกค้า')}
     <button class="btn block" id="cidcard" style="margin-bottom:4px">🪪 สแกนบัตรประชาชน · กรอกชื่อและที่อยู่ให้</button>
     <div id="crisk"></div>
-    ${CUST_FIELDS.map(([k, label, type, max]) => `<label class="f">${label}</label>` + (k === 'code'
+    <label class="f">ประเภทเอกสาร *</label><select class="inp" id="c_idType">${Object.keys(ID_TYPES).map((k) => `<option value="${k}" ${k === idTypeOf(d) ? 'selected' : ''}>${ID_TYPES[k].name}</option>`).join('')}</select>
+    ${CUST_FIELDS.map(([k, label, type, max]) => `<label class="f"${k === 'idCard' ? ' id="c_idLabel"' : ''}>${label}</label>` + (k === 'code'
       ? `<div class="row"><input class="inp" id="c_${k}" maxlength="${max}" value="${esc(d[k] || '')}"><button class="btn" id="cscan">สแกน</button></div>`
       : `<input class="inp" id="c_${k}" type="${type}" maxlength="${max}" value="${esc(d[k] || '')}"${k === 'province' ? ' list="provList"' : ''}${k === 'zip' || k === 'idCard' ? ' inputmode="numeric"' : ''}${k === 'phone' ? ' inputmode="tel"' : ''}>`)).join('')}
     <datalist id="provList">${PROVINCES.map((p) => `<option value="${p}">`).join('')}</datalist>
     ${isNew && locs().length > 1 ? `<label class="f">ทีมที่ดูแลลูกค้า</label><select class="inp" id="c_loc">${locs().map((l) => `<option value="${esc(l.id)}" ${l.id === d.loc ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select>` : ''}
     <button class="btn pri block" id="csave" style="margin-top:14px">บันทึก</button>`);
-  const idIn = $('#c_idCard', el);
-  idIn.oninput = () => {
-    const v = idIn.value.replace(/\D/g, '').slice(0, 13);
-    if (idIn.value !== v) idIn.value = v;
-    riskBanner($('#crisk', el), v);
+  const idIn = $('#c_idCard', el), typeIn = $('#c_idType', el);
+  const curType = () => typeIn.value;
+  const applyType = (first) => {
+    const t = ID_TYPES[curType()];
+    $('#c_idLabel', el).textContent = t.label;
+    idIn.maxLength = t.max;
+    idIn.inputMode = curType() === 'PP' ? 'text' : 'numeric';
+    idIn.autocapitalize = curType() === 'PP' ? 'characters' : 'off';
+    $('#cidcard', el).style.display = curType() === 'PP' ? 'none' : '';   // สแกน OCR ใช้กับบัตรไทย / บัตรชมพู
+    if (!first) {
+      const ct = $('#c_country', el);
+      if (curType() !== 'TH' && ct.value.trim() === 'ไทย') ct.value = '';
+      if (curType() === 'TH' && !ct.value.trim()) ct.value = 'ไทย';
+      idIn.value = idNorm(curType(), idIn.value);
+      riskBanner($('#crisk', el), idIn.value, curType());
+    }
   };
-  if (d.idCard) riskBanner($('#crisk', el), d.idCard);
+  typeIn.onchange = () => applyType(false);
+  applyType(true);
+  idIn.oninput = () => {
+    const v = idNorm(curType(), idIn.value);
+    if (idIn.value !== v) idIn.value = v;
+    riskBanner($('#crisk', el), v, curType());
+  };
+  if (d.idCard) riskBanner($('#crisk', el), d.idCard, idTypeOf(d));
   $('#cscan', el).onclick = () => {
     const keep = readForm();
-    openScanner((code) => { openCustomerForm(c, onSaved); Object.keys(keep).forEach((k) => { const i = $('#c_' + k); if (i) i.value = keep[k]; }); $('#c_code').value = code; });
+    openScanner((code) => { openCustomerForm(c, onSaved); Object.keys(keep).forEach((k) => { const i = $('#c_' + k); if (i) i.value = keep[k]; }); $('#c_idType').dispatchEvent(new Event('change')); $('#c_code').value = code; });
   };
-  function readForm() { const o = {}; CUST_FIELDS.forEach(([k]) => { o[k] = $('#c_' + k, el).value.trim(); }); return o; }
+  function readForm() { const o = { idType: typeIn.value }; CUST_FIELDS.forEach(([k]) => { o[k] = $('#c_' + k, el).value.trim(); }); return o; }
   $('#cidcard', el).onclick = () => {
     const keep = readForm(), locSel = $('#c_loc', el), lv = locSel ? locSel.value : '';
     openIdCardScan((r) => {
       openCustomerForm(c, onSaved);
       const f = Object.assign(keep, Object.fromEntries(Object.entries(r).filter(([, v]) => v)));
-      f.country = f.country || 'ไทย';
+      if (f.idType === 'TH') f.country = f.country || 'ไทย';
       Object.keys(f).forEach((k) => { const i = $('#c_' + k); if (i) i.value = f[k]; });
+      $('#c_idType').dispatchEvent(new Event('change'));
       if (lv && $('#c_loc')) $('#c_loc').value = lv;
       ['name', 'address', 'district', 'province'].forEach((k) => { if (r[k]) $('#c_' + k).classList.add('filled'); });
       toast('กรอกจากบัตรแล้ว — ตรวจความถูกต้อง แล้วใส่เบอร์โทร/รหัสไปรษณีย์');
@@ -1345,12 +1389,18 @@ function openCustomerForm(c, onSaved, prefill) {
     if (f.phone && (digits.length < 9 || digits.length > 10)) return toast('เบอร์โทรไม่ถูกต้อง (9–10 หลัก)', true);
     if (f.zip && !/^\d{5}$/.test(f.zip)) return toast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', true);
     if (f.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.email)) return toast('อีเมลไม่ถูกต้อง', true);
-    f.idCard = f.idCard.replace(/\D/g, '');
-    if (!f.idCard) { $('#c_idCard', el).focus(); return toast('ใส่รหัสลูกค้า / เลขบัตรประชาชน 13 หลัก', true); }
-    if (!idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
+    f.idCard = idNorm(f.idType, f.idCard);
+    if (!f.idCard) { $('#c_idCard', el).focus(); return toast('ใส่' + ID_TYPES[f.idType].label.replace(' *', ''), true); }
+    if (f.idType === 'TH') {
+      if (f.idCard[0] === '0' && idCardOk(f.idCard)) return toast('เลขขึ้นต้นด้วย 0 เป็นบัตรสีชมพู — เปลี่ยนประเภทเอกสารเป็น "บัตรสีชมพู"', true);
+      if (!idCardOk(f.idCard)) return toast('เลขบัตรประชาชนไม่ถูกต้อง (13 หลัก · เลขตรวจสอบไม่ตรง)', true);
+    } else if (f.idType === 'PINK') {
+      if (!/^\d{13}$/.test(f.idCard)) return toast('เลขบัตรสีชมพูต้องเป็นตัวเลข 13 หลัก', true);
+      if (!idCardOk(f.idCard) && !confirm('เลขบัตรสีชมพูนี้ เลขตรวจสอบ (หลักสุดท้าย) ไม่ตรง\nตรวจเลขกับบัตรอีกครั้ง — ถ้าถูกต้องแล้ว กด ตกลง เพื่อบันทึก')) return;
+    } else if (!idDocOk('PP', f.idCard)) return toast('เลขพาสปอร์ตต้องเป็นตัวอักษรอังกฤษ/ตัวเลข 5–20 ตัว', true);
     if (!f.code) f.code = f.idCard;
     const dupId = f.idCard && myCustomers().find((x) => x.id !== d.id && x.idCard === f.idCard);
-    if (dupId && !confirm(`มีลูกค้า "${dupId.name}" ที่ใช้เลขบัตรนี้อยู่แล้ว — บันทึกซ้ำ?`)) return;
+    if (dupId && !confirm(`มีลูกค้า "${dupId.name}" ที่ใช้เลข${f.idType === 'PP' ? 'พาสปอร์ต' : 'บัตร'}นี้อยู่แล้ว — บันทึกซ้ำ?`)) return;
     const dup = myCustomers().find((x) => x.id !== d.id && x !== dupId && ((digits && x.phone.replace(/\D/g, '') === digits) || (f.code && x.code === f.code)));
     if (dup && !confirm(`มีลูกค้า "${dup.name}" ที่ใช้${f.code && dup.code === f.code ? 'รหัสลูกค้า' : 'เบอร์'}นี้แล้ว บันทึกเป็นอีกคนหรือไม่?`)) return;
     const locSel = $('#c_loc', el);
@@ -1497,22 +1547,27 @@ async function riskLookup(id) {
 }
 const riskCacheNote = (r) => r && r.cached ? `<div class="mut small" style="margin-top:4px">ตรวจจากข้อมูลในเครื่อง (อัปเดต ${dt(r.cacheAt)})</div>` : '';
 let riskSeq = 0;
-async function riskBanner(box, id) {
+async function riskBanner(box, id, type = 'TH') {
   if (!box) return;
   const my = ++riskSeq;
   if (!id) { box.innerHTML = ''; return; }
-  if (id.length < 13) { box.innerHTML = ''; return; }
-  if (!idCardOk(id)) { box.innerHTML = '<div class="banner">เลขบัตรประชาชนไม่ถูกต้อง — ตรวจเลขอีกครั้ง</div>'; return; }
-  box.innerHTML = '<div class="mut small" style="margin-top:6px">กำลังตรวจรายชื่อในฐานข้อมูลความเสี่ยง…</div>';
+  if (type === 'PP') { if (!idDocOk('PP', id)) { box.innerHTML = ''; return; } }
+  else {
+    if (id.length < 13) { box.innerHTML = ''; return; }
+    if (type === 'TH' && id[0] === '0' && idCardOk(id)) { box.innerHTML = '<div class="banner">เลขขึ้นต้นด้วย 0 เป็นบัตรสีชมพู — เปลี่ยนประเภทเอกสารเป็น "บัตรสีชมพู"</div>'; return; }
+    if (type === 'TH' && !idCardOk(id)) { box.innerHTML = '<div class="banner">เลขบัตรประชาชนไม่ถูกต้อง — ตรวจเลขอีกครั้ง</div>'; return; }
+  }
+  const warn = type === 'PINK' && !idCardOk(id) ? '<div class="banner">เลขตรวจสอบของบัตรสีชมพูไม่ตรง — ตรวจเลขกับบัตรอีกครั้ง</div>' : '';
+  box.innerHTML = warn + '<div class="mut small" style="margin-top:6px">กำลังตรวจรายชื่อในฐานข้อมูลความเสี่ยง…</div>';
   const r = await riskLookup(id);
   if (my !== riskSeq) return;
-  box.innerHTML = r ? riskHtml(r) + riskCacheNote(r) : '<div class="banner">ยังตรวจรายชื่อความเสี่ยงไม่ได้ (ไม่มีเน็ต และยังไม่มีข้อมูลในเครื่อง)</div>';
+  box.innerHTML = warn + (r ? riskHtml(r) + riskCacheNote(r) : '<div class="banner">ยังตรวจรายชื่อความเสี่ยงไม่ได้ (ไม่มีเน็ต และยังไม่มีข้อมูลในเครื่อง)</div>');
 }
 /** คืนค่า: false = ห้ามขายตอนนี้ · true = ขายได้ · 'RK-…' = ขายได้ด้วยคำอนุมัติจาก HQ */
 async function riskGate(cc, amount) {
-  if (!cc) { toast('ขายผ่อน / ค้างชำระ ต้องเลือกลูกค้าจากรายชื่อ (มีเลขบัตรประชาชน)', true); return false; }
-  if (!cc.idCard || !idCardOk(cc.idCard)) {
-    toast('ขายผ่อน / ค้างชำระ ต้องใส่เลขบัตรประชาชนลูกค้าก่อน', true);
+  if (!cc) { toast('ขายผ่อน / ค้างชำระ ต้องเลือกลูกค้าจากรายชื่อ (มีเลขบัตร / พาสปอร์ต)', true); return false; }
+  if (!cc.idCard || !idDocOk(idTypeOf(cc), cc.idCard)) {
+    toast('ขายผ่อน / ค้างชำระ ต้องใส่เลขบัตรประชาชน / บัตรสีชมพู / พาสปอร์ตของลูกค้าก่อน', true);
     openCustomerForm(cc, (c) => { setCartCust(c.id); openPay(); });
     return false;
   }
@@ -1538,7 +1593,7 @@ function openRiskReq(cc, r, amount) {
   const pend = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'PENDING');
   const rej = ((S.reqs && S.reqs.list) || []).find((q) => q.type === 'RISK' && q.mine && q.billId === cc.id && q.status === 'REJECTED' && Date.now() - q.decidedAt < 864e5);
   const el = sheet(`${head('ลูกค้าต้องขออนุมัติการขาย')}
-    <div class="li" style="display:block;padding:8px 0"><b>${esc(cc.name)}</b><div class="mut small">บัตร ${esc(cc.idCard)}${cc.phone ? ' · ' + esc(cc.phone) : ''}</div></div>
+    <div class="li" style="display:block;padding:8px 0"><b>${esc(cc.name)}</b><div class="mut small">${esc(idDocLabel(cc))}${cc.phone ? ' · ' + esc(cc.phone) : ''}</div></div>
     ${riskHtml(r)}
     ${rej ? `<div class="banner" style="margin-top:8px">HQ ไม่อนุมัติครั้งล่าสุด${rej.note ? ': ' + esc(rej.note) : ''} (${esc(rej.decidedBy || '')})</div>` : ''}
     ${pend ? `<div class="banner" style="margin-top:8px">ส่งคำขอแล้ว ${dt(pend.at)} · รอแอดมินใหญ่ (HQ) อนุมัติ</div>
@@ -3922,7 +3977,7 @@ function boot() {
 }
 
 // สำหรับทดสอบ
-window.__pbdpos = { canvasToEscPos, wrapText, drawDoc, receiptOps, testOps, thEnc, thDec, qrBillParts, qrJoin, billFromQr, isOffline, plogAdd, printBill, openQrSend, qrReceiveText,
+window.__pbdpos = { canvasToEscPos, wrapText, drawDoc, receiptOps, testOps, thEnc, thDec, qrBillParts, qrJoin, billFromQr, isOffline, plogAdd, printBill, openQrSend, qrReceiveText, openCustomerForm, idTypeOf, idDocOk, riskGate,
   feedQr: async (t) => { const r = qrReceiveText(t); return r.done ? printQrJob(r.done) : r; } };
 
 boot();
