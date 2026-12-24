@@ -207,6 +207,22 @@ async function api1(action, payload) {
  *  ใช้ตัดสินว่าบิลที่พิมพ์ต้องขึ้น "ขาย Offline" (นับจำนวนใบที่พิมพ์รวมทุกเครื่องไม่ได้) */
 const isOffline = () => !navigator.onLine || ((S.netFailAt || 0) > (S.netOkAt || 0) && Date.now() - S.netFailAt < 10 * 60000);
 
+/** บิลที่ถูกยกเลิกจากหลังบ้าน → ทำเครื่องหมายในเครื่อง และคิดยอดกะที่ปิดแล้วใหม่ ให้ "เงินสดที่ควรมี" ไม่นับบิลนั้น */
+function markVoids(ids) {
+  const set = new Set(ids), hit = S.bills.filter((b) => b.synced && !b.void && set.has(b.id));
+  if (!hit.length) return;
+  hit.forEach((b) => { b.void = true; });
+  saveBills();
+  const sid = new Set(hit.map((b) => b.shiftId));
+  S.shifts.forEach((s) => {
+    if (!s.closeAt || !sid.has(s.id) || s.closeAt < Date.now() - 13 * 864e5) return;   // เก่ากว่านี้บิลในเครื่องอาจถูกล้างไม่ครบ
+    const t = shiftTotals(s);
+    Object.assign(s, { cashSales: t.by.cash, expected: t.expected, bills: t.bills });
+    if (s.counted != null) s.diff = r2(s.counted - s.expected);
+  });
+  saveShifts();
+}
+
 function applyData(j, t0) {
   const prev = S.data || {};
   S.data = {
@@ -217,6 +233,7 @@ function applyData(j, t0) {
   };
   store.set('data', S.data);
   if (j.user && S.session) { S.session.user = j.user; store.set('session', S.session); }
+  if (j.voids) markVoids(j.voids);
   if (j.customers) {
     const dirty = S.customers.filter((c) => c.dirty);
     const ids = new Set(dirty.map((c) => c.id));
@@ -338,7 +355,7 @@ async function syncNow(manual) {
     const sh = S.shifts.filter((s) => s.dirty);
     if (sh.length) {
       const j = await api('syncShifts', { shifts: sh });
-      j.results.forEach((r) => { const s = S.shifts.find((x) => x.id === r.id); if (s && r.ok) s.dirty = false; });
+      j.results.forEach((r) => { const s = S.shifts.find((x) => x.id === r.id); if (s && r.ok) { s.dirty = false; if (r.fix) Object.assign(s, r.fix); } });   // fix = ยอดกะที่เซิร์ฟเวอร์คิดจากบิลจริง
       saveShifts();
     }
     S.authLost = false;
