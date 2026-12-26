@@ -594,7 +594,7 @@ function logout() {
   const n = pendingBills().length;
   if (n && !confirm(`มี ${n} บิลที่ยังไม่ได้ส่ง บิลจะยังอยู่ในเครื่องและส่งเมื่อมีคนเข้าสู่ระบบครั้งถัดไป\nออกจากระบบ?`)) return;
   S.session = null; store.del('session');
-  S.sctx = null; S.stock = {}; S.loanLines = []; S.loanHist = null; S.loanInbox = null; S.storeInbox = null; S.stTry = {}; S.sr = newReq(); S.hq = newReq(); S.reqs = null;
+  S.sctx = null; S.stock = {}; S.loanLines = []; S.loanHist = null; S.loanInbox = null; S.sr = newReq(); S.hq = newReq(); S.reqs = null;
   // ล้างข้อมูลลูกค้าที่แคชไว้ ให้คนถัดไปที่ล็อกอินเห็นเฉพาะของสาขาตัวเอง
   if (S.data) { S.data.outstanding = []; S.data.outAt = 0; store.set('data', S.data); }
   S.cart = S.cart.filter((l) => !isCollect(l)); saveCart();
@@ -1102,7 +1102,7 @@ function renderBadge() {
   $('#teamName').textContent = S.loc ? locName(S.loc) : 'เลือกทีม';
   drawMe();
   const hb = $('#hamBtn');
-  if (hb) { let d = $('.nb', hb); const n = reqInboxCount() + storeInboxCount(); if (!d) { d = document.createElement('span'); d.className = 'nb'; hb.appendChild(d); } d.textContent = n; d.classList.toggle('hidden', !n); }
+  if (hb) { let d = $('.nb', hb); const n = reqInboxCount(); if (!d) { d = document.createElement('span'); d.className = 'nb'; hb.appendChild(d); } d.textContent = n; d.classList.toggle('hidden', !n); }
   const nl = loanInboxCount(), lb = $('#nav button[data-v="loan"]');
   if (lb) { let b = $('.nb', lb); if (!b) { b = document.createElement('span'); b.className = 'nb'; lb.appendChild(b); } b.textContent = nl; b.classList.toggle('hidden', !nl); }
 }
@@ -2495,7 +2495,7 @@ function renderSide() {
     ${it('shift', 'กะ/เงินสด')}
     ${it('report', 'รายงาน')}
     ${it('approve', 'คำขออนุมัติ', reqInboxCount() ? `<span class="r pend">${reqInboxCount()}</span>` : '')}
-    ${canStock() ? `<div class="sect">สต็อกทีม</div>${it('store', 'เบิก - คืน สินค้า', storeInboxCount() ? `<span class="r pend">${storeInboxCount()}</span>` : '')}${canHqReq() ? it('hqreq', 'ขอเบิกสินค้าจาก HQ') : ''}${it('loan', 'ยืม - คืน สินค้า', loanInboxCount() ? `<span class="r pend">${loanInboxCount()}</span>` : '')}${it('stock', 'สินค้าคงเหลือ')}` : ''}
+    ${canStock() ? `<div class="sect">สต็อกทีม</div>${it('store', 'เบิก - คืน สินค้า')}${canHqReq() ? it('hqreq', 'ขอเบิกสินค้าจาก HQ') : ''}${it('loan', 'ยืม - คืน สินค้า', loanInboxCount() ? `<span class="r pend">${loanInboxCount()}</span>` : '')}${it('stock', 'สินค้าคงเหลือ')}` : ''}
     <div class="sect">ระบบ</div>
     ${canQrRecv() ? `<button class="si" id="sideQr">${svg('qrin')}<span>รับบิลจาก QR</span></button>` : ''}
     ${S.prn.recv || S.pq.length ? it('printq', 'คิวงานพิมพ์', pqWait().length ? `<span class="r pend">${pqWait().length}</span>` : '') : ''}
@@ -2615,10 +2615,8 @@ function renderLoan(v) {
     if (lo) lo.onchange = (e) => { S.loanOther = e.target.value; S.loanLines = []; render(); };
   };
   const docKind = (d) => {   // ป้ายประวัติ เทียบกับทีมของเรา
-    if (d.type === 'ISSUE' || d.type === 'RETURN') {
-      const n = d.type === 'ISSUE' ? 'เบิกสโตร์' : 'คืนสโตร์';
-      return d.pending ? ['ขอ' + n, 'wait'] : d.status && d.status !== 'เสร็จแล้ว' ? [n + ' · ' + d.status, ''] : [n, d.type === 'ISSUE' ? 'ok' : 'wait'];
-    }
+    if (d.type === 'ISSUE') return ['เบิกสโตร์', 'ok'];
+    if (d.type === 'RETURN') return ['คืนสโตร์', 'wait'];
     const back = /^POS คืน/.test(d.note || '');
     const k = d.to === team ? [back ? 'รับคืน' : 'ยืมเข้า', 'ok'] : [back ? 'คืนออก' : 'ให้ยืม', 'wait'];
     if (d.pending) return ['ขอ' + (back ? 'คืน' : 'ยืม'), 'wait'];
@@ -2677,7 +2675,7 @@ function renderLoan(v) {
           <span class="sp num">${esc(d.date)}</span><b class="num">${d.total} ชิ้น</b></div>
         <div class="mut small">${esc(d.id)} · ${esc(sName(d.from))} → ${esc(sName(d.to))} · ${esc(d.by)}</div>
         <div class="small">${d.lines.map((l) => esc(l.name) + ' ×' + l.qty).join(', ')}</div>
-        ${d.pending ? `<div class="small" style="color:var(--warn)">รออนุมัติจาก ${d.approverTeam ? esc(sName(d.approverTeam)) : 'แอดมินสาขาหรือผู้จัดการ'}</div>` : ''}
+        ${d.pending ? `<div class="small" style="color:var(--warn)">รออนุมัติจาก ${esc(sName(d.approverTeam))}</div>` : ''}
         ${d.note ? `<div class="mut small">${esc(d.note)}</div>` : ''}
         ${d.canCancel ? `<button class="btn" data-cx="${esc(d.id)}" style="margin-top:6px">ยกเลิกคำขอ</button>` : ''}
         ${d.canDecide ? `<button class="btn ok" data-go-ap="1" style="margin-top:6px">ไปอนุมัติ</button>` : ''}</div>`).join('') || '<div class="mut">ยังไม่มีรายการยืม-คืน</div>'}</div>`;
@@ -2773,9 +2771,8 @@ function renderLoan(v) {
 /* ---------- คำขอยืม-คืนที่รออนุมัติ (ตัวเลขบนเมนู) ---------- */
 const loanInboxCount = () => (canStock() && S.loanInbox ? S.loanInbox.docs.length : 0);
 async function loadLoanInbox() {
-  const j = await api('stockDocs', { inbox: true, store: true, days: 30 });   // คำขอยืม-คืนระหว่างทีม + คำขอเบิก-คืนสโตร์ในครั้งเดียว
+  const j = await api('stockDocs', { inbox: true, days: 30 });
   S.loanInbox = { docs: (j.docs || []).filter((d) => d.canDecide), at: Date.now() };
-  S.storeInbox = { docs: (j.docs || []).filter((d) => d.canStore), at: Date.now() };
   renderBadge();
   return S.loanInbox;
 }
@@ -2804,16 +2801,14 @@ function pickStockItem(src, tab, cb) {
 }
 
 /* ---------- เบิก - คืนสินค้ากับสโตร์สาขา / ขอเบิกสินค้าจาก HQ ----------
- * เบิก-คืน: หัวหน้าทีม/ผู้จัดการ/แอดมินสาขาส่งคำขอ → แอดมินสาขาหรือผู้จัดการอนุมัติ → สต็อกย้าย (เอกสาร ISSUE / RETURN ของ PBDSTOCK)
+ * เบิก-คืน: หัวหน้าทีม/ผู้จัดการ/แอดมินสาขากดยืนยัน → สต็อกย้ายทันที ไม่ต้องอนุมัติ (เอกสาร ISSUE / RETURN ของ PBDSTOCK เหมือนหน้าเว็บ)
  * ขอเบิก HQ: เฉพาะผู้จัดการสาขา → ใบขอเบิก REQ ของ PBDSTOCK (HQ แก้จำนวน/จัดของที่หน้าเดิม) · ไม่แสดงสต็อก HQ */
-const canStoreOk = () => ['Admin', 'BranchAdmin', 'BranchManager'].indexOf(user().role) >= 0;
 const canHqReq = () => user().role === 'BranchManager';
-const storeInboxCount = () => (canStoreOk() && S.storeInbox ? S.storeInbox.docs.length : 0);
 const storeTeams = () => loanTeams().filter(mine);
 const newReq = () => ({ lines: [], note: '', key: '', rid: '', ridKey: '', hist: null });
 S.sr = newReq(); S.hq = newReq();
-const reqWho = (d) => { const m = /^POS ขอ(?:เบิก HQ|เบิก|คืน) โดย ([^:|]+)/.exec(d.note || ''); return m ? m[1].trim() : d.by; };
-const reqNote = (d) => String(d.note || '').replace(/^POS ขอ(?:เบิก HQ|เบิก|คืน) โดย [^:|]+:?\s*\|?\s*/, '');
+const reqWho = (d) => { const m = /^POS (?:ขอเบิก HQ|เบิก|คืน) โดย ([^:|]+)/.exec(d.note || ''); return m ? m[1].trim() : d.by; };
+const reqNote = (d) => String(d.note || '').replace(/^POS (?:ขอเบิก HQ|เบิก|คืน) โดย [^:|]+:?\s*\|?\s*/, '');
 const optList = (ids, cur) => ids.map((id) => `<option value="${esc(id)}" ${id === cur ? 'selected' : ''}>${esc(sName(id))}</option>`).join('');
 const tabChips = (list, cur) => `<div class="chips" style="margin-bottom:8px">${list.map(([k, t]) => `<button class="chip ${cur === k ? 'on' : ''}" data-rt="${k}">${t}</button>`).join('')}</div>`;
 
@@ -2827,17 +2822,15 @@ function reqTag(d) {
   if (d.status === 'ไม่อนุมัติ') return [d.status, 'err'];
   return [d.status || '-', d.status === 'ยกเลิก' ? '' : 'ok'];
 }
-function reqCard(d, extra) {
+function reqCard(d) {
   const kind = { ISSUE: 'เบิก', RETURN: 'คืน', REQ: 'ขอเบิก HQ' }[d.type] || d.type, tg = reqTag(d), note = reqNote(d);
-  const src = extra && d.type === 'ISSUE' ? S.stock[d.from] : null;
   return `<div class="li" style="display:block">
     <div class="row"><b>${kind}</b><span class="tag ${tg[1]}">${esc(tg[0])}</span><span class="sp num mut small" style="text-align:right">${esc(d.date)}</span></div>
     <div class="small" style="margin:2px 0">${esc(sName(d.from))} → ${esc(sName(d.to))} · รวม <b class="num">${d.total}</b> ชิ้น</div>
-    ${d.lines.map((l) => { const n = src ? Number(src.qty[l.id] || 0) : null;
-      return `<div class="row small"><span class="sp">${esc(l.name)}${n == null ? '' : ` <span class="${n < l.qty ? '' : 'mut'}" ${n < l.qty ? 'style="color:var(--warn)"' : ''}>· สโตร์มี ${n}</span>`}</span><b class="num">${l.qty}</b></div>`; }).join('')}
+    ${d.lines.map((l) => `<div class="row small"><span class="sp">${esc(l.name)}</span><b class="num">${l.qty}</b></div>`).join('')}
     <div class="mut small" style="margin-top:2px">${esc(d.id)} · โดย ${esc(reqWho(d))}</div>
-    ${note ? `<div class="mut small">${esc(note)}</div>` : ''}${extra || ''}
-    ${!extra && d.canCancel ? `<button class="btn" data-rcx="${esc(d.id)}" style="margin-top:6px">ยกเลิกคำขอ</button>` : ''}</div>`;
+    ${note ? `<div class="mut small">${esc(note)}</div>` : ''}
+    ${d.canCancel ? `<button class="btn" data-rcx="${esc(d.id)}" style="margin-top:6px">ยกเลิกคำขอ</button>` : ''}</div>`;
 }
 /** แท็บประวัติ (ใช้ร่วมกัน) */
 function reqHist(v, top, bindTop, st, key, query, only) {
@@ -2851,7 +2844,7 @@ function reqHist(v, top, bindTop, st, key, query, only) {
   const docs = st.hist.docs;
   v.innerHTML = `${banners()}${top}
     <div class="row" style="margin-bottom:6px"><span class="mut small sp">90 วันล่าสุด · ${docs.length} รายการ</span><button class="btn" id="rqR" style="flex:none">รีเฟรช</button></div>
-    <div class="card list">${docs.map((d) => reqCard(d)).join('') || '<div class="mut">ยังไม่มีรายการ</div>'}</div>`;
+    <div class="card list">${docs.map(reqCard).join('') || '<div class="mut">ยังไม่มีรายการ</div>'}</div>`;
   bindTop();
   $('#rqR', v).onclick = () => { st.hist = null; render(); };
   $$('[data-rcx]', v).forEach((b) => { b.onclick = async () => {
@@ -2861,15 +2854,15 @@ function reqHist(v, top, bindTop, st, key, query, only) {
     catch (x) { b.disabled = false; toast(x.message, true); }
   }; });
 }
-/** ใส่รายการ + ส่งคำขอ (ใช้ร่วมกัน) o = { st, top, bindTop, src, have: 'สโตร์มี', warnOver, title, route, after, action, payload } */
+/** ใส่รายการ + ยืนยัน (ใช้ร่วมกัน) o = { st, top, bindTop, src, have: 'สโตร์มี', over: '' | 'block' | 'warn', title, ok, route, after, action, payload, moved: [คลังที่ยอดเปลี่ยน] } */
 function reqEditor(v, o) {
   const st = o.st, lines = st.lines, have = (id) => Number(o.src.qty[id] || 0);
-  const tot = lines.reduce((a, l) => a + l.qty, 0), over = (l) => o.warnOver && l.qty > have(l.itemId);
+  const tot = lines.reduce((a, l) => a + l.qty, 0), over = (l) => !!o.over && l.qty > have(l.itemId);
   v.innerHTML = `${banners()}${o.top}
     <div class="row" style="gap:8px;margin-bottom:6px"><button class="btn pri" id="rqAdd" style="flex:1">+ เพิ่มสินค้า</button>
       <button class="iconbtn" id="rqScan" aria-label="สแกน"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M14 8v8M17 8v8"/></svg></button></div>
     <div class="card">${lines.map((l, i) => `<div class="ln"><div class="sp"><div>${esc(sItem(l.itemId).name)}</div>
-        <div class="small ${over(l) ? '' : 'mut'}" ${over(l) ? 'style="color:var(--warn)"' : ''}>${o.have} ${have(l.itemId)}${over(l) ? ' · ไม่พอ' : ''}</div></div>
+        <div class="small ${over(l) ? '' : 'mut'}" ${over(l) ? 'style="color:var(--warn)"' : ''}>${o.have} ${have(l.itemId)}${over(l) ? (o.over === 'block' ? ' · ไม่พอ' : ' · เกินยอดที่มี') : ''}</div></div>
         <button class="qbtn" data-m="${i}" aria-label="ลด">−</button><button class="qv" data-e="${i}" aria-label="แก้จำนวน" style="background:none;border:0;color:inherit">${l.qty}</button><button class="qbtn" data-p="${i}" aria-label="เพิ่ม">+</button>
         <button class="qbtn" data-x="${i}" aria-label="ลบ">×</button></div>`).join('') || '<div class="mut">ยังไม่มีรายการ กด "+ เพิ่มสินค้า" หรือสแกนบาร์โค้ด</div>'}</div>
     <input class="inp" id="rqNote" placeholder="หมายเหตุ (ไม่บังคับ)" maxlength="200" value="${esc(st.note)}" style="margin-top:8px">
@@ -2893,24 +2886,31 @@ function reqEditor(v, o) {
   $$('[data-x]', v).forEach((b) => { b.onclick = () => { lines.splice(+b.dataset.x, 1); render(); }; });
   $('#rqNote', v).oninput = (e) => { st.note = e.target.value; };
   $('#rqGo', v).onclick = () => {
-    if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ตเพื่อส่งคำขอ', true);
-    const label = `ส่งคำขอ ${tot} ชิ้น`;
+    if (!navigator.onLine) return toast('ต้องต่ออินเทอร์เน็ตก่อน', true);
+    if (st.busy) return toast('กำลังบันทึกรายการก่อนหน้า รอสักครู่', true);
+    const bad = o.over === 'block' && lines.find(over);
+    if (bad) return toast(`${sItem(bad.itemId).name} สโตร์มีไม่พอ (มี ${have(bad.itemId)})`, true);
+    const label = `${o.ok} ${tot} ชิ้น`;
     const el = sheet(`${head(o.title)}
       <div class="mut">${o.route}</div>
       <div class="card" style="margin:10px 0">${lines.map((l) => `<div class="row"><span class="sp">${esc(sItem(l.itemId).name)}</span><b class="num">${l.qty}</b></div>`).join('')}</div>
-      ${lines.some(over) ? '<div class="small" style="color:var(--warn);margin-bottom:8px">บางรายการสโตร์มีไม่พอ จะอนุมัติได้เมื่อรับของเข้าสโตร์แล้ว</div>' : ''}
+      ${lines.some(over) ? '<div class="small" style="color:var(--warn);margin-bottom:8px">บางรายการคืนมากกว่ายอดที่ทีมมีในระบบ ยอดทีมจะติดลบ ตรวจจำนวนอีกครั้ง</div>' : ''}
       <div class="mut small" style="margin-bottom:10px">${o.after}</div>
       <button class="btn ok block" id="rqOk">${label}</button>`);
     $('#rqOk', el).onclick = async (e) => {
       const p = Object.assign({ lines: lines.map((l) => ({ itemId: l.itemId, qty: l.qty })), note: st.note }, o.payload), key = JSON.stringify(p);
       if (st.ridKey !== key) { st.ridKey = key; st.rid = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }   // เน็ตช้าแล้วกดซ้ำ = เอกสารเดิม
-      e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
+      st.busy = true; e.target.disabled = true; e.target.textContent = 'กำลังบันทึก…';
       try {
         const r = await api(o.action, Object.assign({ rid: st.rid }, p));
-        closeSheet(); toast(r.message || 'ส่งคำขอแล้ว');
-        Object.assign(st, newReq(), { key: st.key }); st.tab = 'HIST';
+        closeSheet(); toast(r.message || 'บันทึกแล้ว');
+        Object.assign(st, newReq(), { key: st.key }); st.tab = 'HIST'; S.loanHist = null;
+        (o.moved || []).forEach((loc) => { delete S.stock[loc]; });
         render();
-      } catch (x) { e.target.disabled = false; e.target.textContent = label; toast(x.message, true); }
+      } catch (x) {
+        e.target.disabled = false; e.target.textContent = label; toast(x.message, true);
+        if (!x.net && !x.slow) (o.moved || []).forEach((loc) => { delete S.stock[loc]; });   // เซิร์ฟเวอร์ไม่รับ (เช่น ของไม่พอ) → โหลดยอดใหม่ครั้งถัดไป
+      } finally { st.busy = false; }
     };
   };
 }
@@ -2923,69 +2923,26 @@ function reqStockLoading(v, top, bindTop, loc) {
 
 function renderStore(v) {
   if (!S.sctx) return stockWait(v, () => loadCtx());
-  if (!S.sctx.storeReq) return reqNotReady(v);
+  if (S.sctx.storeReq !== 'direct') return reqNotReady(v);   // 'direct' = หลังบ้านย้ายสต็อกทันที
   const teams = storeTeams(), st = S.sr;
   if (!teams.length) { v.innerHTML = '<div class="card mut">บัญชีนี้ยังไม่มีทีมที่ดูแล ให้ผู้ดูแลระบบระบุทีมในแท็บ PBD Users</div>'; return; }
-  const nIn = storeInboxCount();
-  const tl = [['ISSUE', 'ขอเบิก'], ['RETURN', 'ขอคืน']].concat(canStoreOk() ? [['APPROVE', 'รออนุมัติ' + (nIn ? ` (${nIn})` : '')]] : [], [['HIST', 'ประวัติ']]);
-  if (!tl.some((x) => x[0] === st.tab)) st.tab = nIn ? 'APPROVE' : 'ISSUE';
+  if (['ISSUE', 'RETURN', 'HIST'].indexOf(st.tab) < 0) st.tab = 'ISSUE';
   if (teams.indexOf(st.team) < 0) st.team = teams.indexOf(S.loc) >= 0 ? S.loc : teams[0];
   const tab = st.tab, team = st.team, br = teamBranch(team), issue = tab === 'ISSUE';
   const from = issue ? br : team, to = issue ? team : br, route = `${esc(sName(from))} → ${esc(sName(to))}`;
-  const top = tabChips(tl, tab) + (tab === 'APPROVE' ? '' : `<label class="f" style="margin-top:0">ทีม</label>
-    <select class="inp" id="rqTeam" style="margin-bottom:8px" ${teams.length < 2 ? 'disabled' : ''}>${optList(teams, team)}</select>`) +
-    (tab === 'ISSUE' || tab === 'RETURN' ? `<div class="card" style="margin-bottom:8px"><b>${route}</b><div class="mut small">สต็อกจะย้ายเมื่อแอดมินสาขาหรือผู้จัดการอนุมัติ</div></div>` : '');
+  const top = tabChips([['ISSUE', 'เบิก'], ['RETURN', 'คืน'], ['HIST', 'ประวัติ']], tab) + `<label class="f" style="margin-top:0">ทีม</label>
+    <select class="inp" id="rqTeam" style="margin-bottom:8px" ${teams.length < 2 ? 'disabled' : ''}>${optList(teams, team)}</select>` +
+    (tab === 'HIST' ? '' : `<div class="card" style="margin-bottom:8px"><b>${route}</b><div class="mut small">สต็อกย้ายทันทีเมื่อกดยืนยัน</div></div>`);
   const bindTop = () => {
     $$('[data-rt]', v).forEach((b) => { b.onclick = () => { st.tab = b.dataset.rt; render(); }; });
-    const s = $('#rqTeam', v); if (s) s.onchange = (e) => { st.team = e.target.value; render(); };
+    $('#rqTeam', v).onchange = (e) => { st.team = e.target.value; render(); };
   };
-  if (tab === 'APPROVE') return renderStoreInbox(v, top, bindTop);
   if (tab === 'HIST') return reqHist(v, top, bindTop, st, team, { loc: team }, (d) => d.type === 'ISSUE' || d.type === 'RETURN');
   const src = S.stock[from];
   if (!src) return reqStockLoading(v, top, bindTop, from);
   if (st.key !== tab + team) { st.key = tab + team; st.lines = []; st.note = ''; }   // เปลี่ยนทีม/ประเภท = เริ่มรายการใหม่
-  reqEditor(v, { st, top, bindTop, src, have: issue ? 'สโตร์มี' : 'ทีมมี', warnOver: issue, title: issue ? 'ขอเบิกสินค้า' : 'ขอคืนสินค้า', route,
-    after: 'สต็อกจะย้ายเมื่อแอดมินสาขาหรือผู้จัดการกดอนุมัติ คนส่งคำขออนุมัติเองไม่ได้', action: 'storeReq', payload: { kind: tab, team } });
-}
-function renderStoreInbox(v, top, bindTop) {
-  const ib = S.storeInbox;
-  if (!ib || Date.now() - ib.at > 60000) {
-    loadLoanInbox().then(() => { if (S.view === 'store') render(); }).catch((e) => toast(e.message, true));
-    if (!ib) { v.innerHTML = `${banners()}${top}<div class="card mut">กำลังโหลดคำขอที่รออนุมัติ…</div>`; bindTop(); return; }
-  }
-  // ยอดสโตร์ข้างรายการ ให้คนอนุมัติเห็นว่าพอไหม
-  S.stTry = S.stTry || {};
-  Array.from(new Set(ib.docs.filter((d) => d.type === 'ISSUE').map((d) => d.from))).forEach((loc) => {
-    if (S.stock[loc] || S.stTry[loc]) return;
-    S.stTry[loc] = 1;
-    loadStock(loc).then(() => { if (S.view === 'store') render(); }).catch(() => {});
-  });
-  v.innerHTML = `${banners()}${top}
-    <div class="row" style="margin-bottom:6px"><span class="mut small sp">คำขอที่คุณอนุมัติได้ · ${ib.docs.length} รายการ</span><button class="btn" id="siR" style="flex:none">รีเฟรช</button></div>
-    <div class="card list">${ib.docs.map((d) => reqCard(d, `<div class="row" style="gap:8px;margin-top:8px"><button class="btn" data-srj="${esc(d.id)}" style="flex:1">ไม่อนุมัติ</button>
-      <button class="btn ok" data-sap="${esc(d.id)}" style="flex:1">อนุมัติ</button></div>`)).join('') || '<div class="mut">ไม่มีคำขอที่รออนุมัติ</div>'}</div>
-    <div class="mut small" style="margin-top:6px">ตรวจของให้ตรงก่อนอนุมัติ สต็อกย้ายทันทีที่กด คำขอที่คุณส่งเองต้องให้คนอื่นอนุมัติ</div>`;
-  bindTop();
-  $('#siR', v).onclick = () => { S.storeInbox = null; S.stock = {}; S.stTry = {}; render(); };
-  const decide = async (id, ok, reason, btn) => {
-    btn.disabled = true;
-    try {
-      const r = await api('storeDecide', { docId: id, ok, reason: reason || '' });
-      toast(r.message || 'บันทึกแล้ว');
-      if (S.storeInbox) S.storeInbox.docs = S.storeInbox.docs.filter((d) => d.id !== id);
-      S.stock = {}; S.stTry = {}; S.sr.hist = null; S.loanHist = null;
-    } catch (x) { toast(x.message, true); S.storeInbox = null; S.stock = {}; S.stTry = {}; }   // อาจมีคนตัดสินไปแล้ว → โหลดใหม่
-    if (S.view === 'store') render(); else renderBadge();
-  };
-  $$('[data-sap]', v).forEach((b) => { b.onclick = () => {
-    const d = ib.docs.find((x) => x.id === b.dataset.sap);
-    if (confirm(`อนุมัติ${d.type === 'ISSUE' ? 'เบิก' : 'คืน'} ${d.total} ชิ้น ${sName(d.from)} → ${sName(d.to)} และย้ายสต็อก?`)) decide(d.id, true, '', b);
-  }; });
-  $$('[data-srj]', v).forEach((b) => { b.onclick = () => {
-    const el = sheet(`${head('ไม่อนุมัติ ' + esc(b.dataset.srj))}<label class="f">เหตุผล *</label><input class="inp" id="srr" maxlength="200">
-      <button class="btn pri block" id="srok" style="margin-top:12px">ยืนยันไม่อนุมัติ</button>`);
-    $('#srok', el).onclick = () => { const r = $('#srr', el).value.trim(); if (!r) return toast('ใส่เหตุผล', true); closeSheet(); decide(b.dataset.srj, false, r, b); };
-  }; });
+  reqEditor(v, { st, top, bindTop, src, have: issue ? 'สโตร์มี' : 'ทีมมี', over: issue ? 'block' : 'warn', title: issue ? 'เบิกสินค้า' : 'คืนสินค้า', ok: issue ? 'ยืนยันเบิก' : 'ยืนยันคืน', route,
+    after: 'ตรวจของกับจำนวนให้ตรงก่อนกด สต็อกย้ายทันที', action: 'storeReq', payload: { kind: tab, team }, moved: [from, to] });
 }
 function renderHqReq(v) {
   if (!S.sctx) return stockWait(v, () => loadCtx());
@@ -3004,7 +2961,7 @@ function renderHqReq(v) {
   const src = S.stock[br];
   if (!src) return reqStockLoading(v, top, bindTop, br);
   if (st.key !== br) { st.key = br; st.lines = []; st.note = ''; }
-  reqEditor(v, { st, top, bindTop, src, have: 'สโตร์เรามี', warnOver: false, title: 'ขอเบิกจาก HQ', route: `HQ → ${esc(sName(br))}`,
+  reqEditor(v, { st, top, bindTop, src, have: 'สโตร์เรามี', over: '', title: 'ขอเบิกจาก HQ', ok: 'ส่งคำขอ', route: `HQ → ${esc(sName(br))}`,
     after: 'HQ อาจปรับจำนวนก่อนจัดส่ง สต็อกเข้าสโตร์เมื่อสาขาตรวจรับของ', action: 'hqReq', payload: { branch: br } });
 }
 
